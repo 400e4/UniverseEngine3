@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "generation": {
+        "type": "Project"
+      },
+      "simulation": {
+        "type": "Project",
+        "dependencies": {
+          "Generation": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

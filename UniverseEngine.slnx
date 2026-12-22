@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="Desktop/Desktop.csproj" />
+  <Project Path="Gameplay/Gameplay.csproj" />
+  <Project Path="Generation/Generation.csproj" />
+  <Project Path="Rendering/Rendering.csproj" />
+  <Project Path="Simulation/Simulation.csproj" />
+</Solution>

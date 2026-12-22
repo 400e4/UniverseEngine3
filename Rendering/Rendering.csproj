@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Simulation/Simulation.csproj" /><PackageReference Include="Veldrid" Version="4.9.0" /><PackageReference Include="Newtonsoft.Json" Version="13.0.4" /><PackageReference Include="Veldrid.SPIRV" Version="1.0.15" /><None Update="*.glsl" CopyToOutputDirectory="PreserveNewest" /><InternalsVisibleTo Include="Desktop" /></ItemGroup></Project>
+

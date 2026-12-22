@@ -1,0 +1,89 @@
+#version 450
+//FRAME
+//ATMOSPHERE
+layout(location=0) in vec3 relative;
+layout(location=1) flat in vec3 facet;
+layout(location=2) flat in vec4 material;
+layout(location=3) in float liquidDepth;
+layout(location=4) flat in float facetTint;
+layout(location=0) out vec4 outputColor;
+
+void main() {
+    if (frame.celestial.y < 1.0 && detailThreshold(gl_FragCoord.xy) >= frame.celestial.y) discard;
+    vec3 eye = eyePosition();
+    vec3 point = eye + relative*frame.planetary.x;
+    vec3 radial = normalize(point);
+    vec3 sun = frame.sun.xyz;
+    vec3 n = normalize(facet);
+    vec3 view = normalize(-relative);
+    float distance = length(relative);
+    float waterDetail = 1.0-smoothstep(.35,1.6,length(fwidth(relative*.51)));
+    float polar = dot(radial,n);
+    float outdoor = clamp(.43 + .57*polar,.05,1);
+    float headlamp = pow(max(0,dot(-view,frame.forward.xyz)),9) * exp(-distance*.09) * max(0,dot(n,view));
+    vec3 lamp = vec3(.31,.38,.48)*headlamp;
+    vec3 sunLight = sunIrradiance(point);
+    vec3 skyLight = diffuseIllumination(point);
+    float radius = length(point);
+    float overcast = overcastTransmission(radius,frame.lowCloud)*overcastTransmission(radius,frame.highCloud);
+    vec3 direct = sunLight*(overcast*max(0,dot(n,sun))/pi);
+    vec3 diffuse = skyLight*outdoor;
+    float depth = max(liquidDepth,0.0);
+    vec3 albedo = pow(material.rgb,vec3(2.2));
+    if (material.a == 1.0 || material.a >= 3.0) {
+        float deepWater = smoothstep(material.a == 3.0 ? .4 : 1.0,
+            material.a == 3.0 ? 8.0 : 32.0,depth);
+        vec3 shallowColor = material.a == 4.0 ? vec3(.34,.55,.57) :
+            material.a == 5.0 ? vec3(.31,.76,.84) :
+            material.a == 3.0 ? vec3(.30,.74,.84) : vec3(.32,.76,.85);
+        vec3 deepColor = material.a == 4.0 ? vec3(.08,.23,.29) :
+            material.a == 5.0 ? vec3(.06,.34,.56) :
+            material.a == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
+        albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
+        albedo *= facetTint;
+    }
+    vec3 color = albedo*(direct+diffuse+lamp);
+    if (frame.celestial.x > 0.0)
+        color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));
+    if (material.a == 2.0) color += albedo*.023;
+    if (material.a == 1.0 || material.a >= 3.0) {
+        float facing = dot(n,view);
+        bool underwater = frame.liquid.w > 0;
+        if ((!underwater && facing < 0) || (underwater && (facing > 0 || dot(-view,frame.eyeRadial.xyz) < 0)))
+            discard;
+        vec3 waterPoint = point/frame.planetary.x;
+        float broadWaveDetail = 1.0-smoothstep(.04,.3,length(fwidth(waterPoint*.004)));
+        vec3 swell = vec3(
+            sin(dot(waterPoint,vec3(.004,.002,.003))+frame.planetary.w*.24),
+            sin(dot(waterPoint,vec3(.002,.006,-.003))-frame.planetary.w*.19),
+            sin(dot(waterPoint,vec3(-.003,.004,.006))+frame.planetary.w*.16));
+        vec3 wave = normalize(n +
+            .05*broadWaveDetail*swell +
+            .018*waterDetail*sin(relative*.14+frame.planetary.w*.35));
+        float fresnel = .055 + .25*pow(1-clamp(abs(dot(wave,view)),0,1),5);
+        if (!underwater && frame.planetary.z < .5) {
+            vec3 reflection = reflect(-view,wave);
+            if (dot(reflection,radial) < 0.0) reflection = reflect(-view,radial);
+            float shine = pow(max(0,dot(reflect(-sun,wave),view)),32);
+            vec3 reflectedLight = reflectedSky(point,reflection,sunLight,skyLight) + sunLight*(shine*.35*overcast);
+            color = mix(color,reflectedLight,fresnel);
+        }
+        float shoreline = 1.0-smoothstep(.025,.35,depth);
+        float foamStrength = material.a == 4.0 ? .24 : material.a == 5.0 ? .78 : .72;
+        color = mix(color,vec3(.82,.94,.92),shoreline*foamStrength);
+    }
+    if (frame.liquid.w <= 0.0) {
+        float span = distance*frame.planetary.x;
+        AirLight air = aerialPerspective(eye,-view,span,sunLight,skyLight);
+        color = color*air.transmittance + air.radiance;
+    }
+    else if (frame.water.w > 0.0) {
+        vec3 transmittance = exp(-frame.water.rgb*distance);
+        vec3 scattering = pow(frame.liquid.rgb,vec3(2.2)) * (vec3(1.0)-transmittance) * frame.water.w;
+        color = color*transmittance + scattering;
+    }
+    color = displayColor(color);
+    outputColor = vec4(reticle(color,gl_FragCoord.xy),1.0);
+}
+
+

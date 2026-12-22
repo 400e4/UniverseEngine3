@@ -1,0 +1,1 @@
+<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><InternalsVisibleTo Include="Rendering" /><InternalsVisibleTo Include="Desktop" /></ItemGroup></Project>
