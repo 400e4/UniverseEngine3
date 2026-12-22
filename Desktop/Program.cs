@@ -16,6 +16,11 @@ try
         Verify.RunTerrain();
         return 0;
     }
+    if (args is ["--verify-hydrology"])
+    {
+        Verify.RunHydrology();
+        return 0;
+    }
     if (args.Length > 0 && args[0] == "system")
     {
         SystemCommands.Run(args);

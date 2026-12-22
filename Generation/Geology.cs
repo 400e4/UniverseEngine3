@@ -3,6 +3,8 @@ namespace Universe.Generation;
 public enum SurfaceLiquid { None, Water, Methane, Lava }
 public enum LiquidLandform { Sea, Lake, River, Cascade }
 public readonly record struct PlanetLiquid(SurfaceLiquid Species, double Radius, LiquidLandform Landform);
+public readonly record struct LiquidReservoirId(SurfaceLiquid Species, LiquidLandform Landform, int Feature);
+public readonly record struct LiquidReservoir(LiquidReservoirId Id, PlanetLiquid Liquid);
 public enum CrustRegime { Stable, StagnantLid, Mobile, Volcanic, Icy }
 
 public readonly record struct GeologyInputs(double AgeGyr, double VolatileFraction, double CoreDensity,

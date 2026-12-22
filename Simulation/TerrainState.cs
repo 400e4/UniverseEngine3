@@ -7,6 +7,8 @@ public sealed class TerrainState(Planet planet)
     public const double EditableDepth = 31;
     private readonly TerrainEditIndex _edits = new();
     private readonly Dictionary<int, (PlanetLiquid Liquid, int Revision)> _flooded = [];
+    private HydraulicState? _hydraulics;
+    public HydraulicState Hydraulics => _hydraulics ??= new(this);
     public Planet Planet { get; } = planet;
     public int Revision { get; private set; }
     public SerializableExcavation[] Edits => _edits.Edits.Select(edit => edit.Serialize()).ToArray();
@@ -39,6 +41,16 @@ public sealed class TerrainState(Planet planet)
         (end is null || end.Value.Length <= Planet.Radius * 4);
 
     public double Sample(Double3 point) => _edits.Sample(Planet, point);
+
+    internal LiquidReservoir? ProceduralReservoir(Double3 point)
+    {
+        var up = point.Unit;
+        double height = point.Length;
+        if (Planet.ReservoirAt(up) is not { } reservoir || height >= reservoir.Liquid.Radius ||
+            height < Planet.Radius + Planet.Height(up))
+            return null;
+        return reservoir;
+    }
 
     public TerrainSample Inspect(Double3 point)
     {
@@ -104,7 +116,9 @@ public sealed class TerrainState(Planet planet)
 
     private void Add(TerrainEdit edit)
     {
+        var affected = Planet.HasLiquidReservoirs ? Hydraulics.PrepareEdit(edit) : [];
         _edits.Add(edit);
+        if (affected.Length > 0) Hydraulics.ApplyEdit(affected);
         if (edit.Operation != TerrainOperation.Excavate || edit.End.HasValue) return;
 
         PlanetLiquid? source = FindSource(edit);

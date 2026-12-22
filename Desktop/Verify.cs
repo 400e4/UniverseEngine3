@@ -71,6 +71,7 @@ internal static partial class Verify
         VerifyGeomorphology();
         VerifyTerrainAuthority();
         VerifyTerrainContinuity();
+        RunHydrology();
         VerifyV6RiverMeanders();
         VerifyCaveRoof();
         VerifyOceanCoverage();

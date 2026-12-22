@@ -252,19 +252,21 @@ internal sealed class PlanetHydrology
         }
     }
 
-    internal PlanetLiquid? LiquidAt(Double3 up)
+    internal LiquidReservoir? ReservoirAt(Double3 up)
     {
         var (face, x, y, u, v) = Locate(up);
         int basin = LakeAt(face, x, y, u, v);
-        PlanetLiquid? liquid = basin < 0 ? null : new(_basins[basin].Liquid, _radius + _basins[basin].Level, LiquidLandform.Lake);
+        LiquidReservoir? liquid = basin < 0 ? null : new(new(_basins[basin].Liquid, LiquidLandform.Lake, basin),
+            new(_basins[basin].Liquid, _radius + _basins[basin].Level, LiquidLandform.Lake));
         foreach (int id in CellReaches(face, x, y))
         {
             var reach = _reaches[id];
             var (t, offset) = Coordinates(reach, up);
             if (offset > reach.HalfWidth(t)) continue;
             double height = _radius + reach.Level(t);
-            if (liquid is { Radius: var existing } && existing >= height) continue;
-            liquid = new(reach.Liquid, height, reach.IsCascade(t) ? LiquidLandform.Cascade : LiquidLandform.River);
+            if (liquid is { Liquid.Radius: var existing } && existing >= height) continue;
+            var form = reach.IsCascade(t) ? LiquidLandform.Cascade : LiquidLandform.River;
+            liquid = new(new(reach.Liquid, LiquidLandform.River, id), new(reach.Liquid, height, form));
         }
         return liquid;
     }

@@ -208,12 +208,24 @@ public sealed class Planet
 
     internal double InspectChannelIncision(Double3 up) => _geomorphology?.InspectChannelIncision(up) ?? 0;
 
-    public PlanetLiquid? LiquidAt(Double3 up)
+    public PlanetLiquid? LiquidAt(Double3 up) => ReservoirAt(up)?.Liquid;
+
+    public LiquidReservoir? ReservoirAt(Double3 up)
     {
-        var inland = _geomorphology?.Hydrology?.LiquidAt(up);
-        if (LiquidRadius is not double ocean || inland is { Radius: var radius } && radius >= ocean)
+        var inland = _geomorphology?.Hydrology?.ReservoirAt(up);
+        if (LiquidRadius is not double ocean || inland is { Liquid.Radius: var radius } && radius >= ocean)
             return inland;
-        return new(Class == PlanetClass.Lava ? SurfaceLiquid.Lava : SurfaceLiquid.Water, ocean, LiquidLandform.Sea);
+        var species = Class == PlanetClass.Lava ? SurfaceLiquid.Lava : SurfaceLiquid.Water;
+        return new(new(species, LiquidLandform.Sea, 0), new(species, ocean, LiquidLandform.Sea));
+    }
+
+    public bool HasLiquidReservoirs => LiquidRadius.HasValue || Hydrology is { Basins.Count: > 0 } or { Reaches.Count: > 0 };
+
+    /// <summary>Planet-local radial gravity in metres per second squared.</summary>
+    public Double3 GravityAt(Double3 point)
+    {
+        double ratio = Radius / Math.Max(point.Length, Radius * .5);
+        return -point.Unit * (Gravity * ratio * ratio);
     }
 
     internal PlanetHydrology? Hydrology => _geomorphology?.Hydrology;

@@ -18,7 +18,7 @@ public readonly record struct TerrainEdit(Double3 Center, double Radius, int Rev
     public Double3 BoundsCenter => End is { } end ? (Center + end) * .5 : Center;
     public double BoundsRadius => InfluenceRadius + (End is { } end ? (Center - end).Length * .5 : 0);
 
-    public double Apply(Double3 point, double field)
+    internal double DistanceSquared(Double3 point)
     {
         var offset = point - Center;
         if (End is { } end)
@@ -29,7 +29,12 @@ public readonly record struct TerrainEdit(Double3 Center, double Radius, int Rev
                 offset -= axis * Math.Clamp(Double3.Dot(offset, axis) / lengthSquared, 0, 1);
         }
 
-        double distanceSquared = offset.LengthSquared;
+        return offset.LengthSquared;
+    }
+
+    public double Apply(Double3 point, double field)
+    {
+        double distanceSquared = DistanceSquared(point);
         if (distanceSquared >= InfluenceRadius * InfluenceRadius) return field;
         double distance = Math.Sqrt(distanceSquared);
         double brush = distance - Radius;
