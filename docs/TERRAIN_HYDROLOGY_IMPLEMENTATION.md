@@ -6,7 +6,7 @@ The [project specification](TERRAIN_HYDROLOGY_SPECIFICATION.md) defines the scop
 
 | Gate | Implementation and validation | Status |
 | --- | --- | --- |
-| Baseline | Preserve the original sources and record the live verifier, targeted failure reproductions and matched Vulkan measurements. | In progress |
+| Baseline | Preserve the original sources and record the live verifier, targeted failure reproductions and matched Vulkan measurements. | Verified |
 | Terrain authority | Share field evaluation between collision, material queries and worker snapshots. Add ordered excavation and deposition, spatial indexing and backward-compatible persistence. Verify deterministic CSG and immutable snapshots. | Open |
 | Terrain continuity | Balance neighboring patches, share sample positions and face triangulation and stitch 2:1 volumetric boundaries. Keep edit detail independent of camera selection and publish complete mesh sets. Measure actual boundary positions and topology. | Open |
 | Hydraulic state | Compute sparse open capacity and face apertures from the terrain field. Account for procedural reservoirs, local flow, disconnection and displaced liquid. Verify conservation and gravity across regions. | Open |
@@ -29,3 +29,19 @@ The [project specification](TERRAIN_HYDROLOGY_SPECIFICATION.md) defines the scop
 
 ## Validation log
 
+
+### Baseline
+
+Locked restore, Release build and `--verify` passed on .NET 10.0.401. The suite includes four terrain radii from 64 m to one billion metres, 14 planet profiles and 4,096 generated systems. It did not exercise the following failing conditions.
+
+Reproduce with `dotnet Desktop/bin/Release/net10.0/Desktop.dll --legacy-terrain-probe` from the baseline milestone commit.
+
+| Check | Baseline measurement |
+| --- | --- |
+| Same-resolution excavation across a cube-face boundary | Maximum nearest-vertex error below 1 µm in the tested section. |
+| 2:1 excavation across adjacent volume meshes | 0.877720 m maximum nearest-vertex error. The coarse face lacked the finer field samples. |
+| Edited volumetric leaves at camera clearances near 2 m and 300 m | 2 and 0. Terrain meshing ignores the edit list in surface-only leaves. |
+| Isolated cavity beneath the sea, then opened to it | Dry before opening. A full-height source label was assigned immediately on opening with zero elapsed simulation time. |
+| Edited coarse mesh, single-thread mean of 40 builds | 34,941 vertices, 13.09 ms, 7,661,689 allocated bytes per build. |
+
+Baseline Vulkan command used seed 19, `--terrain-v7 --atmosphere-reference Earth --terrain-comparison '-22.77554944,92.83408592' --orbit-altitude 72000 --view-elevation -88 --sun-elevation 35 --clear-skies --frames 80 --no-vsync`. GTX 1050, 1280 × 770, 420 active patches, 43,010 triangles drawn, 50.5 MiB raw vertex buffers. First settled present 880 ms, p95 present interval 16.68 ms and offscreen recording plus GPU execution 2.47 ms per frame across 48 frames. This is a matched orbital workload, separate from the edited mesh probe.
