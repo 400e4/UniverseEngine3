@@ -70,6 +70,7 @@ internal static partial class Verify
 
         VerifyGeomorphology();
         VerifyTerrainAuthority();
+        VerifyTerrainContinuity();
         VerifyV6RiverMeanders();
         VerifyCaveRoof();
         VerifyOceanCoverage();
@@ -534,9 +535,9 @@ internal static partial class Verify
         editedTerrain.Restore([new SerializableExcavation(editCenter.X,editCenter.Y,editCenter.Z,1.8,1)]);
         var closeCamera = view.Orbit(planet,19).Camera(planet);
         var editedTiles = PatchStream.Select(editedTerrain,closeCamera)
-            .Where(tile => !tile.Key.Volume && tile.Edits.Any(edit => edit.Revision == 1)).ToArray();
-        Require(editedTiles.Length > 0 && editedTiles.All(tile => tile.Key.Revision == 1),
-            "nearby non-volume water tiles receive terrain edits and invalidate their cached mesh");
+            .Where(tile => tile.Edits.Any(edit => edit.Revision == 1)).ToArray();
+        Require(editedTiles.Length > 0 && editedTiles.All(tile => tile.Key is { Volume: true, Revision: 1 }),
+            "regional liquid tiles retain volumetric edit coverage and invalidate their cached mesh");
         Console.WriteLine($"Verified v6 preview meander: {localMeanderWidths:F1} channel widths across {2 * cameraHeight:F0} m");
     }
 

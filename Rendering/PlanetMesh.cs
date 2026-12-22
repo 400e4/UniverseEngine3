@@ -16,6 +16,17 @@ internal readonly record struct Patch(int Face, int Level, int X, int Y)
 
     public Double3 Origin(Planet planet) => Direction(.5,.5) * (planet.Radius + planet.Height(Direction(.5,.5)));
 
+    public void Planes(Span<Double3> planes)
+    {
+        Span<Double3> corners = [Direction(0,0), Direction(1,0), Direction(1,1), Direction(0,1)];
+        var center = Direction(.5,.5);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var normal = Double3.Cross(corners[i], corners[(i + 1) % 4]).Unit;
+            planes[i] = Double3.Dot(normal, center) < 0 ? -normal : normal;
+        }
+    }
+
     public static Patch AtDirection(Double3 direction, int level)
     {
         var (face, a, b) = CubeSphere.Project(direction);
@@ -36,16 +47,15 @@ internal readonly record struct PatchEdgeStitches(ushort Left, ushort Right, ush
 }
 
 internal readonly record struct TileKey(Patch Patch, bool Volume, int Revision,
-    PatchEdgeStitches EdgeStitches = default);
+    PatchEdgeStitches EdgeStitches = default, PatchEdgeStitches SurfaceEdges = default, byte SurfaceCorners = 0);
 internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0);
 internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 {
     internal const int Grid = 16;
     private const double SkinSampleOffset = .125;
-    private static readonly double[] Layers =
+    private static readonly double[] BaseLayers =
         [-36,-34,-32,-30,-28,-26,-24,-22,-20,-18,-16,-14,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1,
-         -SkinSampleOffset,SkinSampleOffset,1,2,4];
-    private static readonly int[,] Faces = { {0,1,3,2}, {4,5,7,6}, {0,1,5,4}, {2,3,7,6}, {0,2,6,4}, {1,3,7,5} };
+         -SkinSampleOffset,0,SkinSampleOffset,1,2,4];
     private readonly record struct Sample(Double3 P, double Field, double Depth);
     
     public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits)
@@ -54,6 +64,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
         var origin = patch.Origin(planet);
         var vertices = new List<Vertex>();
         var liquidDepths = new Dictionary<Double3, float>();
+        var cutNormals = edits.Length == 0 ? null : new Dictionary<Double3, Vector3>();
         const int stride = Grid + 1;
         const int columns = stride * stride;
         var ups = new Double3[columns];
@@ -68,65 +79,8 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             surface[i] = new(ups[i] * (planet.Radius + heights[i]), 0, 0);
         }
 
-        if (key.Volume)
-        {
-            var field = new Sample[columns * Layers.Length];
-            for (int layer = 0; layer < Layers.Length; layer++)
-            for (int i = 0; i < columns; i++)
-            {
-                double h = Layers[layer];
-                var p = ups[i] * (planet.Radius + heights[i] + h);
-                double density = TerrainField.SampleAtAltitude(planet, p, h, edits);
-                field[layer * columns + i] = new(p, density, -h);
-            }
 
-            Span<Sample> cube = stackalloc Sample[8];
-            for (int layer = 0; layer < Layers.Length-1; layer++)
-            for (int y = 0; y < Grid; y++)
-            for (int x = 0; x < Grid; x++)
-            {
-                int i = layer * columns + y * stride + x;
-                int j = i + columns;
-                cube[0] = field[i]; cube[1] = field[i+1]; cube[2] = field[i+stride]; cube[3] = field[i+stride+1];
-                cube[4] = field[j]; cube[5] = field[j+1]; cube[6] = field[j+stride]; cube[7] = field[j+stride+1];
-
-                int solid = 0;
-                double average = 0, depth = 0;
-                foreach (var sample in cube)
-                {
-                    if (sample.Field <= 0) solid++;
-                    average += sample.Field;
-                    depth += sample.Depth;
-                }
-                if (solid is 0 or 8) continue;
-                // Bracket the original surface so cells above and below it cannot both emit its zero plane.
-                if (Layers[layer] == -SkinSampleOffset && cube[0].Field == -SkinSampleOffset && cube[1].Field == -SkinSampleOffset &&
-                    cube[2].Field == -SkinSampleOffset && cube[3].Field == -SkinSampleOffset &&
-                    cube[4].Field == SkinSampleOffset && cube[5].Field == SkinSampleOffset &&
-                    cube[6].Field == SkinSampleOffset && cube[7].Field == SkinSampleOffset)
-                {
-                    int column = y * stride + x;
-                    Quad(surface[column],surface[column+1],surface[column+stride],surface[column+stride+1],0);
-                    continue;
-                }
-
-                var center = new Sample((cube[0].P + cube[1].P + cube[2].P + cube[3].P +
-                    cube[4].P + cube[5].P + cube[6].P + cube[7].P) / 8, average / 8, depth / 8);
-                for (int face = 0; face < 6; face++)
-                {
-                    var a = cube[Faces[face,0]];
-                    var b = cube[Faces[face,1]];
-                    var c = cube[Faces[face,2]];
-                    var d = cube[Faces[face,3]];
-                    // Split each shared face from its lexicographically first corner.
-                    if (Before(b.P,a.P) && Before(b.P,c.P) && Before(b.P,d.P) ||
-                        Before(d.P,a.P) && Before(d.P,b.P) && Before(d.P,c.P))
-                        (a,b,c,d) = (b,c,d,a);
-                    Tetra(center,a,b,c);
-                    Tetra(center,a,c,d);
-                }
-            }
-        }
+        if (key.Volume) BuildVolume();
         else
         {
             for (int y = 0; y < Grid; y++)
@@ -134,18 +88,191 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             {
                 int i = y * stride + x;
                 bool stitchBottom = y == 0 && key.EdgeStitches.BottomAt(x);
-                bool stitchTop = y == Grid-1 && key.EdgeStitches.TopAt(x);
+                bool stitchTop = y == Grid - 1 && key.EdgeStitches.TopAt(x);
                 bool stitchLeft = x == 0 && key.EdgeStitches.LeftAt(y);
-                bool stitchRight = x == Grid-1 && key.EdgeStitches.RightAt(y);
+                bool stitchRight = x == Grid - 1 && key.EdgeStitches.RightAt(y);
                 if (stitchBottom || stitchTop || stitchLeft || stitchRight)
                     StitchQuad(x, y, i, stitchBottom, stitchRight, stitchTop, stitchLeft, surface, SurfaceAt, 0);
                 else
-                    Quad(surface[i], surface[i+1], surface[i+stride], surface[i+stride+1], 0);
+                    Quad(surface[i], surface[i + 1], surface[i + stride], surface[i + stride + 1], 0);
+            }
+        }
+
+        void BuildVolume()
+        {
+            var layers = VolumeLayers(planet, patch, heights, edits);
+            var lower = new Sample[columns];
+            var upper = new Sample[columns];
+            var edgeSamples = new Dictionary<(int X, int Y, double H), Sample>();
+            Span<Sample> cube = stackalloc Sample[8];
+            var extra = new Sample[10];
+            Span<bool> stitches = stackalloc bool[4];
+            Span<int> ring = stackalloc int[] { 0, 1, 3, 2 };
+            Fill(lower, layers[0]);
+            for (int layer = 1; layer < layers.Length; layer++)
+            {
+                double low = layers[layer - 1], high = layers[layer];
+                Fill(upper, high);
+                for (int y = 0; y < Grid; y++)
+                for (int x = 0; x < Grid; x++)
+                {
+                    int i = y * stride + x;
+                    cube[0] = lower[i]; cube[1] = lower[i + 1]; cube[2] = lower[i + stride]; cube[3] = lower[i + stride + 1];
+                    cube[4] = upper[i]; cube[5] = upper[i + 1]; cube[6] = upper[i + stride]; cube[7] = upper[i + stride + 1];
+                    stitches[0] = y == 0 && key.EdgeStitches.BottomAt(x);
+                    stitches[1] = x == Grid - 1 && key.EdgeStitches.RightAt(y);
+                    stitches[2] = y == Grid - 1 && key.EdgeStitches.TopAt(x);
+                    stitches[3] = x == 0 && key.EdgeStitches.LeftAt(y);
+                    bool transition = stitches.Contains(true);
+                    int solid = 0, count = 8;
+                    bool untouched = low == 0 && high == SkinSampleOffset;
+                    foreach (var sample in cube) Count(sample);
+                    if (transition)
+                    {
+                        if (stitches[0]) Midpoint(0, 2 * x + 1, 2 * y);
+                        if (stitches[1]) Midpoint(1, 2 * x + 2, 2 * y + 1);
+                        if (stitches[2]) Midpoint(2, 2 * x + 1, 2 * y + 2);
+                        if (stitches[3]) Midpoint(3, 2 * x, 2 * y + 1);
+                        Midpoint(4, 2 * x + 1, 2 * y + 1);
+                    }
+                    if (solid == 0 || solid == count) continue;
+                    if (untouched)
+                    {
+                        if (transition)
+                            StitchQuad(x, y, i, stitches[0], stitches[1], stitches[2], stitches[3], surface, SurfaceAt, 0);
+                        else Quad(surface[i], surface[i + 1], surface[i + stride], surface[i + stride + 1], 0);
+                        continue;
+                    }
+
+                    var up = patch.Direction((x + .5) / Grid, (y + .5) / Grid);
+                    var center = VolumeSample(up, planet.Height(up), (low + high) * .5, false);
+                    if (transition)
+                    {
+                        HorizontalFace(center, cube, extra, stitches, ring, 0);
+                        HorizontalFace(center, cube, extra, stitches, ring, 4);
+                    }
+                    else
+                    {
+                        Face(center, cube[0], cube[1], cube[3], cube[2]);
+                        Face(center, cube[4], cube[5], cube[7], cube[6]);
+                    }
+
+                    for (int side = 0; side < 4; side++)
+                    {
+                        int a = ring[side], b = ring[(side + 1) % 4];
+                        if (stitches[side])
+                        {
+                            Face(center, cube[a], extra[side], extra[side + 5], cube[a + 4]);
+                            Face(center, extra[side], cube[b], cube[b + 4], extra[side + 5]);
+                        }
+                        else Face(center, cube[a], cube[b], cube[b + 4], cube[a + 4]);
+                    }
+
+                    void Midpoint(int edge, int sx, int sy)
+                    {
+                        var a = BoundarySample(sx, sy, low);
+                        var b = BoundarySample(sx, sy, high);
+                        extra[edge] = a;
+                        extra[edge + 5] = b;
+                        count += 2;
+                        Count(a);
+                        Count(b);
+                    }
+
+                    void Count(Sample sample)
+                    {
+                        if (sample.Field <= 0) solid++;
+                        untouched &= sample.Field == -sample.Depth;
+                    }
+                }
+                (lower, upper) = (upper, lower);
+                // Shared samples from the current top face will be reused by the layer above it.
+                if (edgeSamples.Count > 4096)
+                    foreach (var coordinate in edgeSamples.Keys.Where(key => key.H < high).ToArray())
+                        edgeSamples.Remove(coordinate);
             }
 
-            if (planet.Profile.Solid)
-                Skirts(surface, Math.Clamp(patch.Width * planet.Radius * .065, .08, planet.Relief * .35 + .1),
-                    0,key.EdgeStitches);
+            void Fill(Sample[] samples, double altitude)
+            {
+                for (int y = 0; y <= Grid; y++)
+                for (int x = 0; x <= Grid; x++)
+                {
+                    int i = y * stride + x;
+                    samples[i] = VolumeSample(ups[i], heights[i], altitude, ShellAt(2 * x, 2 * y));
+                }
+            }
+
+            Sample BoundarySample(int sx, int sy, double height)
+            {
+                var key = (sx, sy, height);
+                if (!edgeSamples.TryGetValue(key, out var sample))
+                {
+                    var direction = patch.Direction(sx / (2.0 * Grid), sy / (2.0 * Grid));
+                    sample = VolumeSample(direction, planet.Height(direction), height, ShellAt(sx, sy));
+                    edgeSamples.Add(key, sample);
+                }
+                return sample;
+            }
+        }
+
+        bool ShellAt(int x, int y)
+        {
+            if (key.SurfaceEdges.IsEmpty && key.SurfaceCorners == 0) return false;
+            const int edge = Grid * 2;
+            if (x == 0 && IsShell(key.SurfaceEdges.Left, y) || x == edge && IsShell(key.SurfaceEdges.Right, y) ||
+                y == 0 && IsShell(key.SurfaceEdges.Bottom, x) || y == edge && IsShell(key.SurfaceEdges.Top, x))
+                return true;
+            return (x, y) switch
+            {
+                (0, 0) => (key.SurfaceCorners & 1) != 0,
+                (edge, 0) => (key.SurfaceCorners & 2) != 0,
+                (0, edge) => (key.SurfaceCorners & 4) != 0,
+                (edge, edge) => (key.SurfaceCorners & 8) != 0,
+                _ => false
+            };
+
+            static bool IsShell(ushort mask, int coordinate)
+            {
+                int segment = coordinate / 2;
+                return (mask & (1 << segment)) != 0 ||
+                    coordinate % 2 == 0 && segment > 0 && (mask & (1 << (segment - 1))) != 0;
+            }
+        }
+
+        Sample VolumeSample(Double3 up, double height, double altitude, bool shell)
+        {
+            var point = up * (planet.Radius + height + altitude);
+            double field = shell ? altitude : TerrainField.SampleAtAltitude(planet, point, altitude, edits);
+            return new(point, field, -altitude);
+        }
+
+        void Face(Sample center, Sample a, Sample b, Sample c, Sample d)
+        {
+            // A world-space diagonal gives the same piecewise-linear face on both sides,
+            // including when separate cube faces enumerate the corners in opposite orders.
+            if (Before(b.P, a.P) && Before(b.P, c.P) && Before(b.P, d.P) ||
+                Before(d.P, a.P) && Before(d.P, b.P) && Before(d.P, c.P))
+                (a, b, c, d) = (b, c, d, a);
+            Tetra(center, a, b, c);
+            Tetra(center, a, c, d);
+        }
+
+        void HorizontalFace(Sample center, ReadOnlySpan<Sample> cube, ReadOnlySpan<Sample> extra,
+            ReadOnlySpan<bool> stitches, ReadOnlySpan<int> ring, int offset)
+        {
+            int midpoint = offset == 0 ? 0 : 5;
+            for (int side = 0; side < 4; side++)
+            {
+                var a = cube[ring[side] + offset];
+                var b = cube[ring[(side + 1) % 4] + offset];
+                var faceCenter = extra[midpoint + 4];
+                if (stitches[side])
+                {
+                    Tetra(center, faceCenter, a, extra[midpoint + side]);
+                    Tetra(center, faceCenter, extra[midpoint + side], b);
+                }
+                else Tetra(center, faceCenter, a, b);
+            }
         }
 
         if (planet.LiquidRadius is double sea && heights.Min() + planet.Radius - (key.Volume ? 36 : 0) <= sea)
@@ -269,27 +396,6 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
         }
 
-        void Skirts(Sample[] samples, double drop, float material, PatchEdgeStitches stitched = default)
-        {
-            for (int edge = 0; edge < Grid; edge++)
-            {
-                if (!stitched.BottomAt(edge)) Skirt(edge, edge+1);
-                if (!stitched.TopAt(edge))
-                    Skirt(Grid*stride+edge, Grid*stride+edge+1);
-                if (!stitched.LeftAt(edge)) Skirt(edge*stride, (edge+1)*stride);
-                if (!stitched.RightAt(edge))
-                    Skirt(edge*stride+Grid, (edge+1)*stride+Grid);
-            }
-
-            void Skirt(int a, int b)
-            {
-                var one = samples[a];
-                var two = samples[b];
-                Quad(one, two, one with { P = one.P - one.P.Unit*drop },
-                    two with { P = two.P - two.P.Unit*drop }, material);
-            }
-        }
-
         void Quad(Sample a, Sample b, Sample c, Sample d, float material)
         {
             Tri(a,b,d,a.P.Unit,material);
@@ -359,21 +465,21 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             if (n is 0 or 4) return;
             var normal = outside[0].P - inside[0].P;
             if (n == 1)
-                Tri(Cut(inside[0],outside[0]), Cut(inside[0],outside[1]), Cut(inside[0],outside[2]), normal, 0);
+                Tri(Cut(inside[0],outside[0]), Cut(inside[0],outside[1]), Cut(inside[0],outside[2]), normal, 0, cut: true);
             else if (n == 3)
-                Tri(Cut(inside[0],outside[0]), Cut(inside[1],outside[0]), Cut(inside[2],outside[0]), normal, 0);
+                Tri(Cut(inside[0],outside[0]), Cut(inside[1],outside[0]), Cut(inside[2],outside[0]), normal, 0, cut: true);
             else
             {
                 var p = Cut(inside[0],outside[0]);
                 var q = Cut(inside[0],outside[1]);
                 var r = Cut(inside[1],outside[0]);
                 var s = Cut(inside[1],outside[1]);
-                Tri(p,q,s,normal,0);
-                Tri(p,s,r,normal,0);
+                Tri(p,q,s,normal,0,cut: true);
+                Tri(p,s,r,normal,0,cut: true);
             }
         }
 
-        void Tri(Sample a, Sample b, Sample c, Double3 facing, float material)
+        void Tri(Sample a, Sample b, Sample c, Double3 facing, float material, bool cut = false)
         {
             var cross = Double3.Cross(b.P-a.P,c.P-a.P);
             if (cross.LengthSquared < 1e-16) return;
@@ -392,25 +498,85 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             var packed = new Vector4(color, material);
             var n = normal.Float;
             bool liquid = material is 1 or 3 or 4 or 5;
-            vertices.Add(new((a.P-origin).Float, n, packed, liquid ? (float)a.Depth : 0));
-            vertices.Add(new((b.P-origin).Float, n, packed, liquid ? (float)b.Depth : 0));
-            vertices.Add(new((c.P-origin).Float, n, packed, liquid ? (float)c.Depth : 0));
+            AddVertex(a);
+            AddVertex(b);
+            AddVertex(c);
+
+            void AddVertex(Sample sample)
+            {
+                var shadingNormal = n;
+                if (cut && cutNormals is not null && Math.Abs(sample.Depth) > SkinSampleOffset &&
+                    NearEdit(sample.P))
+                {
+                    if (!cutNormals.TryGetValue(sample.P, out shadingNormal))
+                    {
+                        var gradient = TerrainField.Gradient(planet, sample.P, edits);
+                        shadingNormal = gradient.LengthSquared > 1e-14 ? gradient.Unit.Float : n;
+                        cutNormals.Add(sample.P, shadingNormal);
+                    }
+                }
+                vertices.Add(new((sample.P - origin).Float, shadingNormal, packed, liquid ? (float)sample.Depth : 0));
+            }
+        }
+
+        bool NearEdit(Double3 point)
+        {
+            foreach (var edit in edits)
+                if ((point - edit.BoundsCenter).LengthSquared <= edit.BoundsRadius * edit.BoundsRadius)
+                    return true;
+            return false;
         }
     }
 
     private static bool Before(Double3 a, Double3 b) => a.X < b.X ||
         a.X == b.X && (a.Y < b.Y || a.Y == b.Y && a.Z < b.Z);
 
+    private static double[] VolumeLayers(Planet planet, Patch patch, double[] heights, TerrainEdit[] edits)
+    {
+        if (edits.Length == 0) return BaseLayers;
+        double lowestGround = planet.Radius + heights.Min();
+        double highestGround = planet.Radius + heights.Max();
+        var levels = new SortedSet<double>(BaseLayers);
+        Span<Double3> planes = stackalloc Double3[4];
+        patch.Planes(planes);
+        foreach (var edit in edits)
+        {
+            double from = 0, to = 1;
+            var axis = (edit.End ?? edit.Center) - edit.Center;
+            foreach (var plane in planes)
+            {
+                double a = Double3.Dot(plane, edit.Center) + edit.InfluenceRadius;
+                double b = a + Double3.Dot(plane, axis);
+                if (a < 0 && b < 0) { from = 1; to = 0; break; }
+                if (a < 0) from = Math.Max(from, a / (a - b));
+                if (b < 0) to = Math.Min(to, a / (a - b));
+            }
+            if (to < from) continue;
+            var start = edit.Center + axis * from;
+            var end = edit.Center + axis * to;
+            double closest = axis.LengthSquared > 0
+                ? Math.Clamp(-Double3.Dot(edit.Center, axis) / axis.LengthSquared, from, to) : 0;
+            double minRadius = Math.Max(0, (edit.Center + axis * closest).Length - edit.InfluenceRadius);
+            double maxRadius = Math.Max(start.Length, end.Length) + edit.InfluenceRadius;
+            // Extend the shell only over the operation's radial interval. A distant deep brush
+            // need not fill the intervening unmodified rock with empty mesh cells.
+            double spacing = Math.Max(1, Math.ScaleB(1, Math.ILogB(edit.Radius) - 3));
+            double low = Math.Floor((minRadius - highestGround) / spacing) * spacing;
+            double high = Math.Ceiling((maxRadius - lowestGround) / spacing) * spacing;
+            for (double h = low; h <= Math.Min(high, BaseLayers[0] - 1); h += spacing) levels.Add(h);
+            for (double h = Math.Max(low, Math.Ceiling((BaseLayers[^1] + 1) / spacing) * spacing);
+                h <= high; h += spacing) levels.Add(h);
+        }
+        return levels.ToArray();
+    }
+
     private static Sample Cut(Sample a, Sample b)
     {
         // Adjacent tetrahedra can visit the edge in opposite directions.
         if (Before(b.P,a.P)) (a,b) = (b,a);
+        if (a.Field == 0) return a;
+        if (b.Field == 0) return b;
         double t = a.Field / (a.Field-b.Field);
-        if (a.Field == -a.Depth && b.Field == -b.Depth)
-        {
-            // An untouched cut on a side diagonal lies on the edge of the intact ground quad.
-            return new(Double3.Lerp(a.P+a.P.Unit*a.Depth,b.P+b.P.Unit*b.Depth,t),0,0);
-        }
         return new(Double3.Lerp(a.P,b.P,t), 0, a.Depth + (b.Depth-a.Depth)*t);
     }
 

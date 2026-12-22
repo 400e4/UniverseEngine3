@@ -50,12 +50,24 @@ public readonly record struct TerrainSample(double Field, System.Numerics.Vector
 
 public static class TerrainField
 {
+    public const double NormalSampleOffset = .04;
+
     public static double Sample(Planet planet, Double3 point, ReadOnlySpan<TerrainEdit> edits) =>
         Apply(planet.Density(point), point, edits);
 
     /// <summary>Evaluate a point constructed at a known offset from the seeded ground height.</summary>
     public static double SampleAtAltitude(Planet planet, Double3 point, double altitude, ReadOnlySpan<TerrainEdit> edits) =>
         Apply(planet.DensityAtAltitude(point, altitude), point, edits);
+
+    public static Double3 Gradient(Planet planet, Double3 point, ReadOnlySpan<TerrainEdit> edits)
+    {
+        var x = Double3.XAxis * NormalSampleOffset;
+        var y = Double3.YAxis * NormalSampleOffset;
+        var z = Double3.ZAxis * NormalSampleOffset;
+        return new(Sample(planet, point + x, edits) - Sample(planet, point - x, edits),
+            Sample(planet, point + y, edits) - Sample(planet, point - y, edits),
+            Sample(planet, point + z, edits) - Sample(planet, point - z, edits));
+    }
 
     private static double Apply(double field, Double3 point, ReadOnlySpan<TerrainEdit> edits)
     {

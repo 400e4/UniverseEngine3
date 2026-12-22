@@ -11,6 +11,11 @@ using Veldrid.StartupUtilities;
 
 try
 {
+    if (args is ["--verify-terrain"])
+    {
+        Verify.RunTerrain();
+        return 0;
+    }
     if (args.Length > 0 && args[0] == "system")
     {
         SystemCommands.Run(args);
