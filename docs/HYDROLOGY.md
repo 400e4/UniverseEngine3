@@ -1,5 +1,7 @@
 # Inland hydrology and local terrain in v6
 
+This document records the original v6 regional generator and renderer. See the [implementation log](TERRAIN_HYDROLOGY_IMPLEMENTATION.md) for the current terrain and liquid architecture.
+
 Terrain v6 builds on the [v5 geomorphology atlas](GEOMORPHOLOGY.md). It generates standing water and methane, connected river reaches, knickpoint cascades and mouth deposits. Terrain elevation, liquid mesh, swimming and ship clearance share the same planet-local queries. Existing excavation records select the terrain version on which the edits were made. Use **--terrain-v6** to open the new surface explicitly, or **--terrain-v5** to reproduce the prior surface.
 
 ## Generation

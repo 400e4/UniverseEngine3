@@ -47,7 +47,8 @@ internal readonly record struct PatchEdgeStitches(ushort Left, ushort Right, ush
 }
 
 internal readonly record struct TileKey(Patch Patch, bool Volume, int Revision,
-    PatchEdgeStitches EdgeStitches = default, PatchEdgeStitches SurfaceEdges = default, byte SurfaceCorners = 0);
+    PatchEdgeStitches EdgeStitches = default, PatchEdgeStitches SurfaceEdges = default, byte SurfaceCorners = 0,
+    ulong LiquidStamp = 0);
 internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0);
 internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 {
@@ -58,7 +59,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
          -SkinSampleOffset,0,SkinSampleOffset,1,2,4];
     private readonly record struct Sample(Double3 P, double Field, double Depth);
     
-    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits)
+    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits, LiquidPatch liquid = default)
     {
         var patch = key.Patch;
         var origin = patch.Origin(planet);
@@ -100,7 +101,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
         void BuildVolume()
         {
-            var layers = VolumeLayers(planet, patch, heights, edits);
+            using var layers = VolumeLayers(planet, patch, heights, edits).GetEnumerator();
             var lower = new Sample[columns];
             var upper = new Sample[columns];
             var edgeSamples = new Dictionary<(int X, int Y, double H), Sample>();
@@ -108,10 +109,12 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             var extra = new Sample[10];
             Span<bool> stitches = stackalloc bool[4];
             Span<int> ring = stackalloc int[] { 0, 1, 3, 2 };
-            Fill(lower, layers[0]);
-            for (int layer = 1; layer < layers.Length; layer++)
+            if (!layers.MoveNext()) return;
+            double low = layers.Current;
+            Fill(lower, low);
+            while (layers.MoveNext())
             {
-                double low = layers[layer - 1], high = layers[layer];
+                double high = layers.Current;
                 Fill(upper, high);
                 for (int y = 0; y < Grid; y++)
                 for (int x = 0; x < Grid; x++)
@@ -190,6 +193,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 if (edgeSamples.Count > 4096)
                     foreach (var coordinate in edgeSamples.Keys.Where(key => key.H < high).ToArray())
                         edgeSamples.Remove(coordinate);
+                low = high;
             }
 
             void Fill(Sample[] samples, double altitude)
@@ -241,7 +245,9 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
         Sample VolumeSample(Double3 up, double height, double altitude, bool shell)
         {
-            var point = up * (planet.Radius + height + altitude);
+            double radius = planet.Radius + height + altitude;
+            if (radius < 0) { altitude -= radius; radius = 0; }
+            var point = up * radius;
             double field = shell ? altitude : TerrainField.SampleAtAltitude(planet, point, altitude, edits);
             return new(point, field, -altitude);
         }
@@ -303,31 +309,18 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
             Sample SeaSample(Double3 up, double ground)
             {
-                double baseGround = planet.Radius + ground;
-                double wetGround = edits.Length == 0 ? baseGround :
-                    TerrainState.ExcavatedSurface(up, baseGround, edits);
-                double depth = sea - wetGround;
-                bool connected = baseGround <= sea;
-                if (!connected)
-                {
-                    var point = up * sea;
-                    foreach (var edit in edits)
-                    {
-                        if (edit.Flood is not { Landform: LiquidLandform.Sea } ||
-                            (point - edit.Center).LengthSquared >= edit.Radius * edit.Radius) continue;
-                        connected = true;
-                        break;
-                    }
-                }
-                double signedDepth = connected ? depth : -Math.Max(Math.Abs(depth), 1e-4);
-                return new(up * sea, signedDepth, Math.Max(0, signedDepth));
+                double depth = sea - planet.Radius - ground;
+                return new(up * sea, depth, Math.Max(0, depth));
             }
         }
 
-        if (planet.Hydrology is not null || edits.Length > 0)
-            InlandLiquidMesh.Build(planet, key, Grid, ups, heights, edits, (a, b, c, material) =>
-                Tri(new(a, 0, LiquidDepth(a)), new(b, 0, LiquidDepth(b)), new(c, 0, LiquidDepth(c)),
-                    a.Unit, material));
+        if (planet.Hydrology is not null)
+            InlandLiquidMesh.Build(planet, key, Grid, ups, heights, (a, b, c, material) =>
+                Water(new(a, 0, LiquidDepth(a)), new(b, 0, LiquidDepth(b)), new(c, 0, LiquidDepth(c)),
+                    a.Unit, material, procedural: true));
+        if (!liquid.IsEmpty)
+            LocalLiquidMesh.Build(planet, patch, liquid, (a, b, c, normal, material, depth) =>
+                Water(new(a, 0, depth), new(b, 0, depth), new(c, 0, depth), normal, material, procedural: false));
 
         if (key.Volume)
         {
@@ -362,7 +355,6 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             if (liquidDepths.TryGetValue(position, out float cached)) return cached;
             var up = position.Unit;
             double ground = planet.Radius + planet.Height(up);
-            if (edits.Length > 0) ground = TerrainState.ExcavatedSurface(up, ground, edits);
             float depth = (float)Math.Clamp(position.Length - ground, 0, 10000);
             liquidDepths.Add(position, depth);
             return depth;
@@ -422,7 +414,104 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
             if (count < 3) return;
             for (int i = 1; i + 1 < count; i++)
-                Tri(clipped[0], clipped[i], clipped[i + 1], clipped[0].P.Unit, 1);
+                Water(clipped[0], clipped[i], clipped[i + 1], clipped[0].P.Unit, 1, procedural: true);
+        }
+
+        void Water(Sample a, Sample b, Sample c, Double3 facing, float material, bool procedural)
+        {
+            if (procedural && !Affected(a.P, b.P, c.P))
+            {
+                Tri(a, b, c, facing, material);
+                return;
+            }
+            Clip(a with { Field = WetField(a.P) }, b with { Field = WetField(b.P) }, c with { Field = WetField(c.P) }, 0);
+
+            bool Affected(Double3 one, Double3 two, Double3 three)
+            {
+                if (liquid.IsEmpty && edits.Length == 0) return false;
+                var center = (one + two + three) / 3;
+                double radius = Math.Sqrt(Math.Max((one - center).LengthSquared,
+                    Math.Max((two - center).LengthSquared, (three - center).LengthSquared)));
+                foreach (var edit in edits)
+                {
+                    double limit = radius + edit.BoundsRadius;
+                    if ((center - edit.BoundsCenter).LengthSquared <= limit * limit) return true;
+                }
+                if (liquid.IsEmpty) return false;
+                double reach = radius + .867;
+                foreach (var cell in liquid.Cells)
+                    if ((center - cell.Id.Center).LengthSquared <= reach * reach) return true;
+                return false;
+            }
+
+            double WetField(Double3 point)
+            {
+                double openField = TerrainField.Sample(planet, point, edits) - .015;
+                if (procedural && !liquid.IsEmpty && liquid.Snapshot.TrySample(LiquidCellId.At(point), out _))
+                    return Math.Min(openField, -.015);
+                return openField;
+            }
+
+            void Clip(Sample one, Sample two, Sample three, int level)
+            {
+                var center = (one.P + two.P + three.P) / 3;
+                var ab = Mid(one, two);
+                var bc = Mid(two, three);
+                var ca = Mid(three, one);
+                double interior = WetField(center);
+                double minimum = Math.Min(interior, Math.Min(Math.Min(one.Field, Math.Min(two.Field, three.Field)),
+                    Math.Min(ab.Field, Math.Min(bc.Field, ca.Field))));
+                double maximum = Math.Max(interior, Math.Max(Math.Max(one.Field, Math.Max(two.Field, three.Field)),
+                    Math.Max(ab.Field, Math.Max(bc.Field, ca.Field))));
+                double edge = Math.Sqrt(Math.Max((one.P - two.P).LengthSquared,
+                    Math.Max((two.P - three.P).LengthSquared, (three.P - one.P).LengthSquared)));
+                if (minimum > edge || minimum > 0 && edge <= .25)
+                {
+                    Tri(one, two, three, facing, material);
+                    return;
+                }
+                if (maximum < -edge || maximum <= 0 && edge <= .25) return;
+                if (level < 8 && edge > .18)
+                {
+                    Clip(one, ab, ca, level + 1);
+                    Clip(ab, two, bc, level + 1);
+                    Clip(ca, bc, three, level + 1);
+                    Clip(ab, bc, ca, level + 1);
+                    return;
+                }
+
+                Span<Sample> corners = [one, two, three];
+                Span<Sample> output = stackalloc Sample[4];
+                int count = 0;
+                var previous = three;
+                foreach (var next in corners)
+                {
+                    if ((previous.Field > 0) != (next.Field > 0)) output[count++] = Boundary(previous, next);
+                    if (next.Field > 0) output[count++] = next;
+                    previous = next;
+                }
+                for (int i = 1; i + 1 < count; i++)
+                    if (WetField((output[0].P + output[i].P + output[i + 1].P) / 3) > 0)
+                        Tri(output[0], output[i], output[i + 1], facing, material);
+            }
+
+            Sample Mid(Sample one, Sample two)
+            {
+                var point = (one.P + two.P) * .5;
+                return new(point, WetField(point), (one.Depth + two.Depth) * .5);
+            }
+
+            Sample Boundary(Sample one, Sample two)
+            {
+                if (one.Field <= 0) (one, two) = (two, one);
+                for (int i = 0; i < 8; i++)
+                {
+                    var middle = Mid(one, two);
+                    if (middle.Field > 0) one = middle;
+                    else two = middle;
+                }
+                return one;
+            }
         }
 
         void StitchQuad(int x,int y,int i,bool bottom,bool right,bool top,bool left, Sample[] samples,
@@ -489,15 +578,15 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             double depth = (a.Depth+b.Depth+c.Depth)/3;
             var color = material switch
             {
-                1 => planet.Profile.Liquid,
-                3 => new Vector3(.05f, .39f, .59f),
-                4 => new Vector3(.19f, .27f, .34f),
+                1 or 8 => planet.Profile.Liquid,
+                3 or 6 => new Vector3(.05f, .39f, .59f),
+                4 or 7 => new Vector3(.19f, .27f, .34f),
                 5 => new Vector3(.20f, .56f, .66f),
                 _ => planet.GroundColor(center.Unit, center.Length - planet.Radius + depth, depth)
             };
             var packed = new Vector4(color, material);
             var n = normal.Float;
-            bool liquid = material is 1 or 3 or 4 or 5;
+            bool liquid = material == 1 || material >= 3;
             AddVertex(a);
             AddVertex(b);
             AddVertex(c);
@@ -531,12 +620,13 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
     private static bool Before(Double3 a, Double3 b) => a.X < b.X ||
         a.X == b.X && (a.Y < b.Y || a.Y == b.Y && a.Z < b.Z);
 
-    private static double[] VolumeLayers(Planet planet, Patch patch, double[] heights, TerrainEdit[] edits)
+    private static IEnumerable<double> VolumeLayers(Planet planet, Patch patch, double[] heights, TerrainEdit[] edits)
     {
         if (edits.Length == 0) return BaseLayers;
         double lowestGround = planet.Radius + heights.Min();
         double highestGround = planet.Radius + heights.Max();
-        var levels = new SortedSet<double>(BaseLayers);
+        var lower = new List<(long Start, long End)>();
+        var upper = new List<(long Start, long End)>();
         Span<Double3> planes = stackalloc Double3[4];
         patch.Planes(planes);
         foreach (var edit in edits)
@@ -560,14 +650,22 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             double maxRadius = Math.Max(start.Length, end.Length) + edit.InfluenceRadius;
             // Extend the shell only over the operation's radial interval. A distant deep brush
             // need not fill the intervening unmodified rock with empty mesh cells.
-            double spacing = Math.Max(1, Math.ScaleB(1, Math.ILogB(edit.Radius) - 3));
-            double low = Math.Floor((minRadius - highestGround) / spacing) * spacing;
-            double high = Math.Ceiling((maxRadius - lowestGround) / spacing) * spacing;
-            for (double h = low; h <= Math.Min(high, BaseLayers[0] - 1); h += spacing) levels.Add(h);
-            for (double h = Math.Max(low, Math.Ceiling((BaseLayers[^1] + 1) / spacing) * spacing);
-                h <= high; h += spacing) levels.Add(h);
+            long low = (long)Math.Floor(minRadius - highestGround);
+            long high = (long)Math.Ceiling(maxRadius - lowestGround);
+            if (low < BaseLayers[0]) lower.Add((low, Math.Min(high, (long)BaseLayers[0] - 1)));
+            if (high > BaseLayers[^1]) upper.Add((Math.Max(low, (long)BaseLayers[^1] + 1), high));
         }
-        return levels.ToArray();
+        return Layers(lower).Concat(BaseLayers).Concat(Layers(upper));
+
+        static IEnumerable<double> Layers(List<(long Start, long End)> spans)
+        {
+            long last = long.MinValue;
+            foreach (var (start, end) in spans.OrderBy(span => span.Start))
+            {
+                for (long level = Math.Max(start, last + 1); level <= end; level++) yield return level;
+                last = Math.Max(last, end);
+            }
+        }
     }
 
     private static Sample Cut(Sample a, Sample b)

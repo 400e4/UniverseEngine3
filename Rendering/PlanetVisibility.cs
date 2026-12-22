@@ -17,12 +17,16 @@ internal readonly struct PlanetVisibility(PlanetCamera camera, Double3 forward, 
         if (depth < -radius || x < -depth*_left-radius*Math.Sqrt(1+_left*_left) ||
             x > depth*_right+radius*Math.Sqrt(1+_right*_right) ||
             Math.Abs(Double3.Dot(relative,up)) > depth*vertical+radius*Math.Sqrt(1+vertical*vertical)) return false;
-        if (_eyeRadius <= innerRadius) return true;
+        return AboveHorizon(relative, radius, _eyeRadius, _inward, innerRadius);
+    }
 
-        double sin = innerRadius/_eyeRadius;
+    public static bool AboveHorizon(Double3 relative, double radius, double eyeRadius, Double3 inward, double innerRadius)
+    {
+        if (eyeRadius <= innerRadius) return true;
+        double sin = innerRadius/eyeRadius;
         double cosSquared = 1-sin*sin;
-        double axial = Double3.Dot(relative,_inward);
-        if (axial-radius <= _eyeRadius*cosSquared) return true;
+        double axial = Double3.Dot(relative,inward);
+        if (axial-radius <= eyeRadius*cosSquared) return true;
         double lateral = Math.Sqrt(Math.Max(0,relative.LengthSquared-axial*axial));
         return lateral*Math.Sqrt(cosSquared)-axial*sin >= -radius;
     }

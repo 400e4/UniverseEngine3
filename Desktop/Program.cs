@@ -37,6 +37,9 @@ try
         Console.WriteLine("--terrain-v4  --terrain-v5  --terrain-v6  --terrain-v7  --terrain-comparison <latitude,longitude> (standalone fixed-camera orbit)");
         Console.WriteLine("--river (start above a river bank)  --river-clearance <metres above the bank>");
         Console.WriteLine("--geomorph-maps <directory> (headless diagnostic layers)");
+        Console.WriteLine("--verify-terrain  --verify-hydrology  --hydrology-scene <sealed|open|trapped|reopened|deposited>");
+        Console.WriteLine("--terrain-slice <file.json> (headless field, LOD and liquid inspection)");
+        Console.WriteLine("--no-session (skip world save and restore for this run)");
         SystemCommands.PrintHelp();
         return 0;
     }
@@ -58,7 +61,8 @@ try
         initialSystem is not null && !options.MineDemo ? WorldMode.SystemFlight :
         options.Orbit ? WorldMode.Orbit : WorldMode.LoadingSurface;
     var worldSession = new WorldSession(selection, initialMode);
-    var body = CreateBody(selection, options.ComparisonDirection.HasValue
+    var scene = options.Hydrology is { } stage ? HydrologyScene.Create(stage, options.Radius ?? 180, options.Gravity ?? 9.81) : null;
+    var body = scene?.Terrain.Planet ?? CreateBody(selection, options.ComparisonDirection.HasValue
         ? (options.TerrainVersion ?? Planet.GeneratorVersion) : null);
     if (options.GeomorphologyMaps is string maps)
     {
@@ -67,8 +71,16 @@ try
     }
     var comparisonReference = options.ComparisonDirection.HasValue ? CreateBody(selection, Planet.LegacyTerrainVersion) : null;
     var profile = body.Profile;
-    var terrain = new TerrainState(body);
-    if (!options.ComparisonDirection.HasValue) worldSession.TryRestoreTerrain(selection, terrain);
+    var terrain = scene?.Terrain ?? new TerrainState(body);
+    if (scene is null && !options.NoSession && !options.ComparisonDirection.HasValue) worldSession.TryRestoreTerrain(selection, terrain);
+    if (options.TerrainSlice is { } slice)
+    {
+        if (!body.Profile.Solid) throw new ArgumentException("Terrain slices require a solid planet.");
+        var camera = scene?.Camera(options.OrbitAltitude) ??
+            new PlanetCamera(body.Landing + body.Landing.Unit * 2, body.Heading, body.Landing.Unit, false, 0);
+        TerrainDiagnostics.Write(slice, terrain, camera, scene?.Cavity ?? body.Landing);
+        return 0;
+    }
     var window = VeldridStartup.CreateWindow(new WindowCreateInfo(100,90,1280,770,WindowState.Normal,"Planetfall"));
     try
     {
@@ -307,9 +319,11 @@ try
             else if (flight is not null) worldSession.EnterSystemFlight();
             else if (approach is not null) worldSession.BeginLanding();
             else if (orbit) worldSession.EnterOrbit();
-            bool surfaceReady = flight is null && !systemPreview && !orbit && approach is null &&
+            bool surfaceReady = scene is null && flight is null && !systemPreview && !orbit && approach is null &&
                 worldSession.UpdateSurfaceCoverage(renderer.CoversSurface(walker.Eye));
             accumulator += dt;
+            if (scene is null)
+                foreach (var world in visited.Values) world.AdvanceLiquid(dt);
             while (accumulator >= step)
             {
                 accumulator -= step;
@@ -323,6 +337,11 @@ try
             if (!showBrowser && surfaceReady && mining && cooldown <= 0)
             {
                 if (walker.Mine()) miningPulse = 1;
+                cooldown = .19;
+            }
+            if (!showBrowser && surfaceReady && held.Contains(Key.T) && cooldown <= 0)
+            {
+                if (terrain.Deposit(walker.Eye, walker.Look)) miningPulse = 1;
                 cooldown = .19;
             }
 
@@ -342,11 +361,11 @@ try
                 held.Clear();
                 CaptureMouse(!showBrowser && window.Focused);
             }
-            var desiredCamera = flight?.Camera(localReference,
+            var desiredCamera = scene?.Camera(options.OrbitAltitude) ?? flight?.Camera(localReference,
                     profile.Solid && flight.Altitude < PatchStream.SurfaceCameraTransitionAltitude) ??
                 approach?.Camera ?? (orbit ? orbitalCamera : surfaceCamera);
             if (!systemPreview && (flight is null || renderer.SystemView?.TerrainWeight > 0)) renderer.Update(desiredCamera);
-            bool loadingSurface = flight is null && !systemPreview && approach is null && !orbit &&
+            bool loadingSurface = scene is null && flight is null && !systemPreview && approach is null && !orbit &&
                 !worldSession.UpdateSurfaceCoverage(renderer.CoversSurface(walker.Eye));
             var camera = loadingSurface ? orbitalCamera : desiredCamera;
             if (flight is null && showBrowser)
@@ -401,8 +420,8 @@ try
                         if (flight is not null) FlightHud.Draw(flight, simulationClock, showBrowser);
                         else if (showBrowser) browser.Draw(selection,terrain,walker,renderer,orbit,loadingSurface,approach,
                             orbitView.Camera(body).Eye.Unit,river);
-                        renderer.Capture(path,camera,options.ComparisonDirection.HasValue ? 0 : (float)now,overlay,
-                            overlayOnly: systemPreview, measureOffscreen: options.ComparisonDirection.HasValue);
+                        renderer.Capture(path,camera,options.ComparisonDirection.HasValue || scene is not null ? 0 : (float)now,overlay,
+                            overlayOnly: systemPreview, measureOffscreen: options.ComparisonDirection.HasValue || scene is not null);
                     }
                     break;
                 }
@@ -411,6 +430,7 @@ try
 
         void SelectWorld(WorldSelection requested)
         {
+            if (scene is not null) return;
             // The standalone preset browser is the only direct body switch. Generated destinations use flight input.
             if (requested.Location is not null || flightScene is not null) return;
             renderer.SystemView = null;
@@ -421,15 +441,15 @@ try
 
         void BindTerrain(WorldSelection requested)
         {
-            worldSession.SaveTerrain(selection, terrain);
+            if (!options.NoSession) worldSession.SaveTerrain(selection, terrain);
             if (!visited.TryGetValue(requested,out var next))
             {
                 next = new TerrainState(CreateBody(requested));
+                if (!options.NoSession) worldSession.TryRestoreTerrain(requested, next);
                 visited.Add(requested,next);
             }
             selection = requested;
             terrain = next;
-            worldSession.TryRestoreTerrain(requested, terrain);
             body = next.Planet;
             profile = body.Profile;
             renderer.SetTerrain(next);
@@ -537,13 +557,14 @@ try
     }
     finally
     {
-        if (!options.ComparisonDirection.HasValue) worldSession.SaveTerrain(selection, terrain);
+        if (scene is null && !options.NoSession && !options.ComparisonDirection.HasValue) worldSession.SaveTerrain(selection, terrain);
         if (window.Exists) window.Close();
     }
 
     Planet CreateBody(WorldSelection world, int? version = null)
     {
-        int terrainVersion = version ?? (options.TerrainVersion ?? worldSession.TerrainVersion(world));
+        int terrainVersion = version ?? options.TerrainVersion ??
+            (options.NoSession ? Planet.GeneratorVersion : worldSession.TerrainVersion(world));
         if (world.Location is { } location)
         {
             var system = browser.GetSystem(location);
@@ -568,7 +589,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     ulong GalaxySeed = 0, uint? BodyId = null, bool SystemPreview = false, bool Flight = false,
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null, bool River = false,
-    double? RiverClearance = null)
+    double? RiverClearance = null, HydrologyStage? Hydrology = null, string? TerrainSlice = null, bool NoSession = false)
 {
     public static Options Parse(string[] args)
     {
@@ -633,6 +654,12 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                     break;
                 case "--orbit": options = options with { Orbit = true }; break;
                 case "--geomorph-maps": options = options with { GeomorphologyMaps = Value() }; break;
+                case "--terrain-slice": options = options with { TerrainSlice = Value() }; break;
+                case "--hydrology-scene":
+                    if (!Enum.TryParse<HydrologyStage>(Value(), true, out var hydrology) || !Enum.IsDefined(hydrology))
+                        throw new ArgumentException("Use sealed, open, trapped, reopened or deposited for --hydrology-scene.");
+                    options = options with { Hydrology = hydrology };
+                    break;
                 case "--terrain-v4": options = options with { TerrainVersion = Planet.LegacyTerrainVersion }; break;
                 case "--terrain-v5": options = options with { TerrainVersion = Planet.RegionalTerrainVersion }; break;
                 case "--terrain-v6": options = options with { TerrainVersion = Planet.InlandTerrainVersion }; break;
@@ -663,6 +690,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                 case "--mine-demo": options = options with { MineDemo = true }; break;
                 case "--show-ui": options = options with { ShowUi = true }; break;
                 case "--no-vsync": options = options with { NoVsync = true }; break;
+                case "--no-session": options = options with { NoSession = true }; break;
                 case "--validation": options = options with { Validation = true }; break;
                 case "--help": case "-h": options = options with { Help = true }; break;
                 default: throw new ArgumentException($"Unknown option '{flag}'. Use --help.");
@@ -675,6 +703,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
             throw new ArgumentException("--terrain-comparison requires a standalone preset.");
         if (options.River && (options.Coordinates.HasValue || options.ComparisonDirection.HasValue))
             throw new ArgumentException("--river opens a standalone river preview.");
+        if (options.Hydrology.HasValue && (options.Coordinates.HasValue || options.ComparisonDirection.HasValue || options.River || options.MineDemo))
+            throw new ArgumentException("--hydrology-scene opens a fixed-camera fixture.");
         bool flightRequested = options.Flight || options.Destination.HasValue || options.AimAt.HasValue;
         if (options.Coordinates is null && (explicitGalaxy || options.BodyId.HasValue || options.SystemPreview || flightRequested))
             throw new ArgumentException("Galaxy seeds, body IDs, previews and flight require --system X,Y,Z.");

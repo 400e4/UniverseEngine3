@@ -44,7 +44,7 @@ internal static partial class Verify
             var meshPatch = Patch.AtDirection(lakeSite.Center, 8);
             var mesh = PlanetMesh.Build(world, new(meshPatch, false, 0), []);
             Require(mesh.Vertices.Any(vertex => vertex.Surface.W == material), $"{name} inland lake reaches render mesh");
-            VerifyFloodedTerrainEdit(world, lakeSite.Center, lakeSite.Level, species, material, $"{name} lake");
+            VerifyFloodedTerrainEdit(world, lakeSite.Center, species, material, $"{name} lake");
 
             var reaches = hydro.Reaches.Where(reach => reach.Liquid == species).ToArray();
             Require(reaches.Length > 0 && reaches.All(reach => reach.StartLevel >= reach.EndLevel),
@@ -117,7 +117,7 @@ internal static partial class Verify
                 riverDepths.Max() > Math.Min(1, channel.Depth * .25),
                 $"{name} river mesh carries shallow-bank and deeper-center depth data " +
                 $"(depth range {riverDepths.DefaultIfEmpty().Min():F2}-{riverDepths.DefaultIfEmpty().Max():F2} m)");
-            VerifyFloodedTerrainEdit(world, mid, channel.Level(.5), species, material, $"{name} river");
+            VerifyFloodedTerrainEdit(world, mid, species, material, $"{name} river");
             Console.WriteLine(FormattableString.Invariant(
                 $"{name}: {lakes.Length} lakes, {reaches.Length} reaches, {reaches.Count(r => r.Cascade)} cascades, {reaches.Count(r => r.Delta)} deltas"));
             PrintSite($"{name} lake", lakeSite.Center, lakeSite.Level);
@@ -146,25 +146,29 @@ internal static partial class Verify
             PrintSite($"{name} river", mid, channel.Level(.5));
         }
 
-        static void VerifyFloodedTerrainEdit(Planet world, Double3 direction, double waterLevel,
-            SurfaceLiquid species, float material, string label)
+        static void VerifyFloodedTerrainEdit(Planet world, Double3 direction, SurfaceLiquid species, float material, string label)
         {
             var terrain = new TerrainState(world);
             var ground = world.Surface(direction);
             var insideExcavation = ground - direction*.1;
             Require(terrain.LiquidAt(insideExcavation) is null, $"{label} edit starts dry inside solid ground");
             terrain.Restore([new SerializableExcavation(ground.X,ground.Y,ground.Z,1.8,1)]);
-            var liquid = terrain.LiquidAt(insideExcavation);
+            terrain.AdvanceLiquid(4);
             var edits = terrain.Snapshot(ground,8);
-            Require(liquid is { Species: var actual } && actual == species &&
-                edits is [{ Flood: { Species: var flooded, Radius: var radius } }] &&
-                flooded == species && radius >= world.Radius + waterLevel - .01,
-                $"{label} excavation samples connected liquid after terrain edit");
-            var patch = Patch.AtDirection(direction,8);
-            var mesh = PlanetMesh.Build(world,new(patch,true,terrain.Revision),edits);
+            var saved = terrain.SaveLiquid()!;
+            Require(saved.Reservoirs.Any(exchange => exchange.Reservoir.Species == species && exchange.Net > 0) &&
+                saved.Cells.Any(cell => cell.Species == species && cell.Volume > .02 && cell.Id.Center.Length < ground.Length),
+                $"{label} excavation receives liquid from the regional reservoir");
+            var patch = Patch.AtDirection(direction,20);
+            var snapshot = terrain.Capture();
+            var mesh = PlanetMesh.Build(world,new(patch,true,terrain.Revision),edits,
+                new(snapshot.Liquids, snapshot.Liquids.Cells.ToArray()));
             Require(mesh.Vertices.Any(vertex => vertex.Surface.W == material ||
+                vertex.Surface.W == (species == SurfaceLiquid.Water ? 6 : 7) ||
                 species == SurfaceLiquid.Water && vertex.Surface.W == 5),
                 $"{label} water remains in the rebuilt edited terrain mesh");
+            Require(Math.Abs(terrain.Hydraulics.Inspect().ConservationError) < 1e-8,
+                $"{label} exchange preserves volume");
         }
 
         static void PrintSite(string label, Double3 up, double level) => Console.WriteLine(FormattableString.Invariant(

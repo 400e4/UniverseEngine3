@@ -1,5 +1,7 @@
 ﻿# Planetfall performance
 
+The measurements and render pipeline below describe earlier revisions. See the [implementation log](TERRAIN_HYDROLOGY_IMPLEMENTATION.md) for current transition geometry, sparse fluid storage and matched Vulkan measurements.
+
 ## Terrain and rendering decisions
 
 | Decision | Why it fits the prototype | Cost and limits |

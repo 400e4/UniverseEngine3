@@ -14,6 +14,27 @@ internal static class PatchStream
     public static double Clearance(Planet body, Double3 eye) =>
         eye.Length - body.Radius - body.Height(eye.Unit);
 
+    public static double OccludingRadius(Planet body) =>
+        body.Radius - body.Relief * (body.Geology.HasValue ? 2.5 : 1.25) - Math.Min(body.Radius * .025, 8);
+
+    public static bool KeepResident(Planet body, Double3 eye, TileKey key, TerrainEdit[] edits, LiquidPatch liquid)
+    {
+        if (edits.Length == 0 && liquid.IsEmpty) return true;
+        var direction = key.Patch.Direction(.5, .5);
+        if (Double3.Dot(direction, eye.Unit) >= -.35) return true;
+        double inner = OccludingRadius(body);
+        double outer = body.Radius + body.Relief * 3 + 128;
+        foreach (var edit in edits)
+        {
+            double distance = edit.BoundsCenter.Length;
+            inner = Math.Min(inner, Math.Max(0, distance - edit.BoundsRadius));
+            outer = Math.Max(outer, distance + edit.BoundsRadius);
+        }
+        double centerRadius = (inner + outer) * .5;
+        double extent = (outer - inner) * .5 + key.Patch.Width * outer + 20;
+        return PlanetVisibility.AboveHorizon(direction * centerRadius - eye, extent, eye.Length, -eye.Unit, inner);
+    }
+
     public static (TileKey Key, TerrainEdit[] Edits)[] Select(TerrainState terrain, PlanetCamera camera)
     {
         var body = terrain.Planet;
@@ -145,7 +166,7 @@ internal static class PatchStream
             }
 
             bool volume = localEdits.Length > 0 || nearVolume && patch.Level >= cameraLevel && arc < 47;
-            int revision = localEdits.Length == 0 ? 0 : localEdits.Max(edit => Math.Max(edit.Revision, edit.FloodRevision));
+            int revision = localEdits.Length == 0 ? 0 : localEdits.Max(edit => edit.Revision);
             leaves.Add(patch, (new(patch, volume, revision), localEdits));
         }
     }

@@ -10,8 +10,7 @@ public enum TerrainOperation
 
 /// <summary>A sphere or swept sphere in planet-local metres. Subtraction and union are applied in revision order.</summary>
 public readonly record struct TerrainEdit(Double3 Center, double Radius, int Revision,
-    TerrainOperation Operation = TerrainOperation.Excavate, Double3? End = null,
-    PlanetLiquid? Flood = null, int FloodRevision = 0)
+    TerrainOperation Operation = TerrainOperation.Excavate, Double3? End = null)
 {
     private const double InterpolationMargin = 3;
     public double InfluenceRadius => Radius + InterpolationMargin;
@@ -48,7 +47,8 @@ public readonly record struct TerrainEdit(Double3 Center, double Radius, int Rev
         new(Center.X, Center.Y, Center.Z, Radius, Revision, Operation, End?.X, End?.Y, End?.Z);
 }
 
-public readonly record struct TerrainSample(double Field, System.Numerics.Vector3 Color)
+public readonly record struct TerrainSample(double Field, System.Numerics.Vector3 Color,
+    int? DepositRevision, int? Province, double? Resistance)
 {
     public bool Solid => Field <= 0;
 }
@@ -63,6 +63,15 @@ public static class TerrainField
     /// <summary>Evaluate a point constructed at a known offset from the seeded ground height.</summary>
     public static double SampleAtAltitude(Planet planet, Double3 point, double altitude, ReadOnlySpan<TerrainEdit> edits) =>
         Apply(planet.DensityAtAltitude(point, altitude), point, edits);
+
+    public static LiquidReservoir? ProceduralReservoir(Planet planet, Double3 point)
+    {
+        var up = point.Unit;
+        double height = point.Length;
+        if (planet.ReservoirAt(up) is not { } reservoir || height >= reservoir.Liquid.Radius ||
+            height < planet.Radius + planet.Height(up)) return null;
+        return reservoir;
+    }
 
     public static Double3 Gradient(Planet planet, Double3 point, ReadOnlySpan<TerrainEdit> edits)
     {

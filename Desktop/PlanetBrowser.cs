@@ -352,6 +352,9 @@ internal sealed partial class PlanetBrowser
         {
             Row("Chunks",$"{renderer.TileCount:N0}");
             Row("Deepest LOD",$"{renderer.DeepestLevel}");
+            Row("Stitched edge segments",$"{renderer.TransitionCellCount:N0}");
+            Row("Worker batch",$"{renderer.MeshBuildMilliseconds:F1} ms");
+            Row("GPU vertex buffers",$"{renderer.VertexBufferBytes / 1048576.0:F1} MiB");
             Row("Triangles drawn",$"{renderer.TriangleCount:N0}");
             Row("Terrain edits",$"{terrain.Revision:N0}");
             Row("Streaming",renderer.Ready ? "Ready" : "Loading");
@@ -361,7 +364,33 @@ internal sealed partial class PlanetBrowser
                 Row("Position",$"{walker.Feet.X:F1}, {walker.Feet.Y:F1}, {walker.Feet.Z:F1} m");
                 Row("Contact",walker.Swimming ? "Swimming" : walker.Grounded ? "Grounded" : "Airborne");
                 if (terrain.Raycast(walker.Eye,walker.Look,8,out var hit))
+                {
                     Row("Terrain ahead",$"{(hit-walker.Eye).Length:F1} m");
+                    var material = terrain.Inspect(hit);
+                    Row("Scalar field at hit",$"{material.Field:G4} m");
+                    if (material.DepositRevision is int deposit) Row("Deposited material", $"Edit {deposit}");
+                    else if (material.Province is int province) Row("Geological province", $"{province}");
+                }
+            }
+            ImGui.EndTable();
+        }
+        if (terrain.LiquidRevision > 0 && ImGui.CollapsingHeader("Hydraulics") && BeginFacts("HydraulicFacts"))
+        {
+            var state = terrain.Hydraulics.Inspect();
+            Row("Cells / awake", $"{state.Cells:N0} / {state.Awake:N0}");
+            Row("Face apertures", $"{state.FaceApertures:N0}");
+            Row("Liquid / displaced", $"{state.LiquidVolume:F2} / {state.DisplacedVolume:F2} m³");
+            Row("Reservoir exchange", $"{state.NetReservoirExchange:F2} m³");
+            Row("Conservation error", $"{state.ConservationError:G4} m³");
+            Row("Last CPU step", $"{state.StepMilliseconds:F2} ms");
+            Row("Estimated state", $"{state.EstimatedStateBytes / 1024.0:F0} KiB");
+            var point = orbit ? body.Surface(renderer.InspectionDirection) : walker.Eye;
+            if (terrain.Hydraulics.TrySample(LiquidCellId.At(point), out var cell))
+            {
+                Row("Cell", $"{cell.Id.X}, {cell.Id.Y}, {cell.Id.Z}");
+                Row("Capacity / occupied", $"{cell.Capacity:F3} / {cell.Volume:F3} m³");
+                Row("Head above datum", $"{cell.Head - body.Radius:F3} m");
+                Row("Flow", $"{cell.Flow.X:F3}, {cell.Flow.Y:F3}, {cell.Flow.Z:F3} m³/s");
             }
             ImGui.EndTable();
         }

@@ -23,8 +23,8 @@ internal static partial class Verify
                 "swept tunnel crosses index cells and the cube-face boundary");
             Require(terrain.Sample(middle + seam * 3) <= 0, "tunnel roof retained");
             terrain.Edit(TerrainOperation.Deposit, middle, 1.5);
-            Require(terrain.Inspect(middle).Solid && terrain.Sample(middle + axis * 3) > 0,
-                "later deposition plugs the tunnel locally");
+            Require(terrain.Inspect(middle) is { Solid: true, DepositRevision: 2 } && terrain.Sample(middle + axis * 3) > 0,
+                "later deposition plugs the tunnel locally and reports the deposited material");
             Require(TerrainField.Sample(planet, middle, captured) > 0, "immutable worker snapshot");
             terrain.Edit(TerrainOperation.Excavate, middle + seam * .5, .7);
             Require(!terrain.Inspect(middle + seam * .5).Solid, "excavation cuts into deposited material");

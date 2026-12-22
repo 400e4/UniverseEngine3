@@ -54,6 +54,23 @@ internal static partial class Verify
         var mesh = PlanetMesh.Build(body, new(coarse, true, 3), [tunnel]);
         Require(mesh.Vertices.Any(v => (mesh.Origin + ToDouble(v.Position) - center).Length < 2.5),
             "deep tunnel produces a surface below the natural cave sampling range");
+        var seam = coarse.Direction(1,.25);
+        var lateral = Double3.Cross(seam, Double3.YAxis).Unit;
+        var shaft = body.Surface(seam) - seam * 68;
+        var longTunnel = terrain.Edit(TerrainOperation.Excavate, shaft - lateral * 36, 2.2, shaft + lateral * 36);
+        var sections = Enumerable.Range(-6, 13).Select(step => shaft + lateral * (step * 5.0))
+            .GroupBy(p => Patch.AtDirection(p, fineLevel)).ToArray();
+        Require(sections.Length >= 3, "long tunnel spans multiple fine patches");
+        foreach (var section in sections)
+        {
+            var walls = PlanetMesh.Build(body, new(section.Key, true, 4), [longTunnel]);
+            Require(section.All(p => terrain.Sample(p) > 0 && walls.Vertices.Any(vertex =>
+                (walls.Origin + ToDouble(vertex.Position) - p).Length < 2.6)),
+                "each streamed tunnel section has continuous void and a rendered wall");
+        }
+        Require(terrain.Raycast(shaft, seam, 8, out var roof) &&
+            terrain.Mine(shaft, seam) && terrain.Sample(roof) > 0,
+            "the normal mining ray excavates a tunnel wall below the former depth limit");
 
         var timer = Stopwatch.StartNew();
         long allocated = GC.GetAllocatedBytesForCurrentThread();

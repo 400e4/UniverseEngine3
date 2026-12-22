@@ -20,11 +20,11 @@ internal sealed class WorldSession
     private bool _surfaceEntered;
     public WorldSelection? Current { get; private set; }
 
-    public WorldSession(WorldSelection initial, WorldMode initialMode)
+    public WorldSession(WorldSelection initial, WorldMode initialMode, string? storagePath = null)
     {
         Current = initial;
         Mode = initialMode;
-        _storagePath = Path.Combine(
+        _storagePath = storagePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "UniverseEngine3",
             "world-session.json");
@@ -58,28 +58,38 @@ internal sealed class WorldSession
 
     public bool TryRestoreTerrain(WorldSelection selection, TerrainState terrain)
     {
-        foreach (var record in LoadRecords())
+        Current = selection;
+        foreach (var record in LoadRecords().OrderByDescending(record => record.Radius.HasValue))
         {
-            if (record.Selection != selection.Key || VersionOf(record) != terrain.Planet.TerrainVersion) continue;
-            terrain.Restore(record.Edits);
+            if (record.Selection != selection.Key || VersionOf(record) != terrain.Planet.TerrainVersion ||
+                !MatchesBody(record, terrain.Planet)) continue;
+            terrain.Restore(record.Edits, record.Liquids);
             return true;
         }
-        Current = selection;
         return false;
     }
 
     public void SaveTerrain(WorldSelection selection, TerrainState terrain)
     {
         var records = LoadRecords();
-        var replacement = new WorldRecord(selection.Key, terrain.Edits, terrain.Planet.TerrainVersion);
-        records.RemoveAll(record => record.Selection == replacement.Selection && VersionOf(record) == replacement.TerrainVersion);
+        var replacement = new WorldRecord(selection.Key, terrain.Edits, terrain.Planet.TerrainVersion, terrain.SaveLiquid(),
+            terrain.Planet.Radius, terrain.Planet.Gravity);
+        records.RemoveAll(record => record.Selection == replacement.Selection && VersionOf(record) == replacement.TerrainVersion &&
+            MatchesBody(record, terrain.Planet));
         records.Add(replacement);
 
         Directory.CreateDirectory(Path.GetDirectoryName(_storagePath)!);
         var json = JsonSerializer.Serialize(records);
-        var temporary = _storagePath + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, _storagePath, true);
+        var temporary = _storagePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, _storagePath, true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     public int TerrainVersion(WorldSelection selection) => LoadRecords()
@@ -90,6 +100,14 @@ internal sealed class WorldSession
         .Max();
 
     private static int VersionOf(WorldRecord record) => record.TerrainVersion ?? Planet.LegacyTerrainVersion;
+
+    private static bool MatchesBody(WorldRecord record, Planet planet)
+    {
+        if (record.Radius.HasValue) return record.Radius == planet.Radius && record.Gravity == planet.Gravity;
+        // Old saves contain only surface mining brushes. Associate them with a compatible radial shell.
+        return record.Edits.Length == 0 || Math.Abs(new Double3(record.Edits[0].X, record.Edits[0].Y,
+            record.Edits[0].Z).Length - planet.Radius) <= planet.Relief * 3 + 40;
+    }
 
     private List<WorldRecord> LoadRecords()
     {
@@ -110,4 +128,5 @@ internal sealed class WorldSession
 
 }
 
-internal readonly record struct WorldRecord(string Selection, SerializableExcavation[] Edits, int? TerrainVersion = null);
+internal readonly record struct WorldRecord(string Selection, SerializableExcavation[] Edits, int? TerrainVersion = null,
+    HydraulicSave? Liquids = null, double? Radius = null, double? Gravity = null);

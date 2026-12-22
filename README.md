@@ -22,6 +22,7 @@ The **Inspector** tab shows the selected planet's seed, class, radius, gravity, 
 | Left Shift | Sprint |
 | Space | Jump, hold to swim up, or hold to descend onto the centered target |
 | Hold left mouse | Excavate where the reticle points |
+| Hold T | Deposit terrain where the reticle points |
 | Tab | Return to orbit or abort an approach with the sidebar closed |
 | Right mouse drag / arrow keys | Rotate the view around the planet in orbit |
 | R | Respawn at the landing site |
@@ -89,14 +90,26 @@ Pass a selected `PlanetGenerationParams` to `Planet.Create` to build terrain and
 | Project | Responsibility |
 | --- | --- |
 | Generation | Stellar system and body descriptors, queries, terrain profiles, seeded height and density fields, and atmospheres. |
-| Simulation | Mutable state per planet, spatially indexed excavation, and field queries for collision and mining. |
+| Simulation | Persistent terrain edits, authoritative field queries, sparse hydraulic state, and conservative reservoir exchange. |
 | Gameplay | First-person controller on radial gravity, fixed-step movement, jumping, swimming, and mining. |
 | Rendering | Cube-sphere quadtree, worker-built meshes, GPU buffers, Vulkan lighting, liquid surfaces, and the atmosphere. |
 | Desktop | Window, input, time stepping, and camera composition. |
 
 The standalone `Planet.Create` overload uses a body seed to select a profile and accepts overrides for class, radius and gravity. The `Planet` constructor also accepts custom profiles. Generation and gameplay work headlessly. Planet-local coordinates and tile origins use doubles, and the renderer converts offsets to camera-relative GPU floats with reverse-Z depth.
 
-Distant quadtree tiles use heightfield meshes. Nearby tiles sample a volume and use marching tetrahedra to expose walls, overhangs and ceilings. Excavation is a spherical subtraction from the shared density field and invalidates intersecting tiles. CPU meshing runs in bounded worker batches and GPU uploads are spread across frames. The current tile set stays visible while its replacement is built. Frustum culling skips offscreen GPU draws.
+Distant unmodified quadtree tiles use heightfield meshes. Nearby and modified tiles sample the same implicit field used by collision. Sphere and capsule brushes support excavation and deposition. The volumetric mesher conforms to shared 2:1 boundaries and retains modified terrain through camera transitions. Workers build terrain and liquid from one snapshot, and the renderer publishes the replacement meshes together.
+
+Procedural sea, lake, and river surfaces supply nearby hydraulically connected cells. The local grid moves water through open faces under radial gravity and records exchanges with the procedural reservoirs. Terrain edits and trapped liquid persist in the world save. The Inspector shows hydraulic state, reservoir exchange, mesh streaming, and memory usage.
+
+```powershell
+dotnet run --project Desktop -c Release -- --verify-terrain
+dotnet run --project Desktop -c Release -- --verify-hydrology
+New-Item -ItemType Directory -Force captures | Out-Null
+dotnet run --project Desktop -c Release -- --hydrology-scene open --frames 60 --capture captures/open-cave.ppm
+dotnet run --project Desktop -c Release -- --hydrology-scene trapped --terrain-slice captures/trapped-cave.json
+```
+
+The [terrain and hydrology implementation log](docs/TERRAIN_HYDROLOGY_IMPLEMENTATION.md) contains the acceptance results, timing measurements and model limits.
 
 The player sweeps body probes against the editable density field. Collision is available headlessly and responds immediately to excavation. During descent the moving camera drives LOD selection, and the handoff to walking waits for nearby volumetric tiles.
 

@@ -2,7 +2,7 @@
 //FRAME
 //ATMOSPHERE
 layout(location=0) in vec3 relative;
-layout(location=1) flat in vec3 facet;
+layout(location=1) in vec3 facet;
 layout(location=2) flat in vec4 material;
 layout(location=3) in float liquidDepth;
 layout(location=4) flat in float facetTint;
@@ -30,15 +30,17 @@ void main() {
     vec3 diffuse = skyLight*outdoor;
     float depth = max(liquidDepth,0.0);
     vec3 albedo = pow(material.rgb,vec3(2.2));
-    if (material.a == 1.0 || material.a >= 3.0) {
-        float deepWater = smoothstep(material.a == 3.0 ? .4 : 1.0,
-            material.a == 3.0 ? 8.0 : 32.0,depth);
-        vec3 shallowColor = material.a == 4.0 ? vec3(.34,.55,.57) :
-            material.a == 5.0 ? vec3(.31,.76,.84) :
-            material.a == 3.0 ? vec3(.30,.74,.84) : vec3(.32,.76,.85);
-        vec3 deepColor = material.a == 4.0 ? vec3(.08,.23,.29) :
-            material.a == 5.0 ? vec3(.06,.34,.56) :
-            material.a == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
+    bool localLiquid = material.a >= 6.0;
+    float liquidKind = localLiquid ? material.a - 3.0 : material.a;
+    if ((material.a == 1.0 || material.a >= 3.0) && material.a != 8.0) {
+        float deepWater = smoothstep(liquidKind == 3.0 ? .4 : 1.0,
+            liquidKind == 3.0 ? 8.0 : 32.0,depth);
+        vec3 shallowColor = liquidKind == 4.0 ? vec3(.34,.55,.57) :
+            liquidKind == 5.0 ? vec3(.31,.76,.84) :
+            liquidKind == 3.0 ? vec3(.30,.74,.84) : vec3(.32,.76,.85);
+        vec3 deepColor = liquidKind == 4.0 ? vec3(.08,.23,.29) :
+            liquidKind == 5.0 ? vec3(.06,.34,.56) :
+            liquidKind == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
         albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
         albedo *= facetTint;
     }
@@ -70,7 +72,7 @@ void main() {
         }
         float shoreline = 1.0-smoothstep(.025,.35,depth);
         float foamStrength = material.a == 4.0 ? .24 : material.a == 5.0 ? .78 : .72;
-        color = mix(color,vec3(.82,.94,.92),shoreline*foamStrength);
+        if (!localLiquid) color = mix(color,vec3(.82,.94,.92),shoreline*foamStrength);
     }
     if (frame.liquid.w <= 0.0) {
         float span = distance*frame.planetary.x;

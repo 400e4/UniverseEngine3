@@ -1,11 +1,10 @@
 ﻿using Universe.Generation;
-using Universe.Simulation;
 
 namespace Universe.Rendering;
 
 internal static class InlandLiquidMesh
 {
-    internal static void Build(Planet planet, TileKey key, int grid, Double3[] ups, double[] heights, TerrainEdit[] edits,
+    internal static void Build(Planet planet, TileKey key, int grid, Double3[] ups, double[] heights,
         Action<Double3, Double3, Double3, float> emit)
     {
         var patch = key.Patch;
@@ -14,16 +13,15 @@ internal static class InlandLiquidMesh
         if (planet.Hydrology is { } hydrology)
         {
             if (hydrology.HasLakesIn(patch.Face, a, b, width))
-                Lakes(planet, hydrology, key, ups, heights, edits, grid, emit);
+                Lakes(planet, hydrology, key, ups, heights, grid, emit);
             Rivers(planet, hydrology, patch, a, b, emit);
         }
-        if (edits.Length > 0) Excavations(planet, patch, edits, emit);
     }
 
     private readonly record struct LakePoint(Double3 Direction, double Height, int Basin);
 
     private static void Lakes(Planet planet, PlanetHydrology hydrology, TileKey key, Double3[] ups,
-        double[] heights, TerrainEdit[] edits, int grid, Action<Double3, Double3, Double3, float> emit)
+        double[] heights, int grid, Action<Double3, Double3, Double3, float> emit)
     {
         var points = new LakePoint[ups.Length];
         for (int i = 0; i < ups.Length; i++) points[i] = Point(ups[i], heights[i]);
@@ -65,8 +63,6 @@ internal static class InlandLiquidMesh
         LakePoint Point(Double3 up, double height)
         {
             int basin = hydrology.LakeAt(up);
-            if (basin >= 0 && edits.Length != 0)
-                height = TerrainState.ExcavatedSurface(up, planet.Radius + height, edits) - planet.Radius;
             return new(up, height, basin);
         }
 
@@ -106,59 +102,12 @@ internal static class InlandLiquidMesh
         }
     }
 
-    private static void Excavations(Planet planet, Patch patch, TerrainEdit[] edits,
-        Action<Double3, Double3, Double3, float> emit)
-    {
-        Span<Double3> planes = stackalloc Double3[4];
-        PatchPlanes(patch, planes);
-        foreach (var edit in edits)
-        {
-            // The sea shell already spans its entire footprint, including excavated ground.
-            if (edit.Flood is not { Landform: not LiquidLandform.Sea } liquid) continue;
-            double centerRadius = edit.Center.Length;
-            double vertical = liquid.Radius - centerRadius;
-            if (Math.Abs(vertical) >= edit.Radius) continue;
-            double span = Math.Sqrt(edit.Radius * edit.Radius - vertical * vertical);
-            var up = edit.Center.Unit;
-            var tangent = Double3.Cross(up, Math.Abs(up.Y) > .9 ? Double3.XAxis : Double3.YAxis).Unit;
-            var across = Double3.Cross(up, tangent);
-            var center = up * liquid.Radius;
-            var previous = Rim(0);
-            const int sides = 20;
-            for (int side = 1; side <= sides; side++)
-            {
-                var next = Rim(side * Math.Tau / sides);
-                var sample = (center + previous + next).Unit;
-                // Avoid drawing a second free surface where the unedited body already covers the opening.
-                if (planet.LiquidAt(sample) is not { Radius: var baseLevel } || baseLevel + .015 < liquid.Radius ||
-                    planet.Radius + planet.Height(sample) >= baseLevel)
-                    ClipStrip(center, previous, next, default, planes, Material(liquid.Species, false), emit, 3);
-                previous = next;
-            }
-
-            Double3 Rim(double angle) => (center + (tangent * Math.Cos(angle) + across * Math.Sin(angle)) * span).Unit
-                * liquid.Radius;
-        }
-    }
-
-    private static void PatchPlanes(Patch patch, Span<Double3> planes)
-    {
-        var inside = patch.Direction(.5, .5);
-        Span<Double3> corners = [patch.Direction(0, 0), patch.Direction(1, 0),
-            patch.Direction(1, 1), patch.Direction(0, 1)];
-        for (int i = 0; i < corners.Length; i++)
-        {
-            var normal = Double3.Cross(corners[i], corners[(i + 1) % corners.Length]).Unit;
-            planes[i] = Double3.Dot(normal, inside) < 0 ? -normal : normal;
-        }
-    }
-
     private static void Rivers(Planet planet, PlanetHydrology hydrology, Patch patch, double a, double b,
         Action<Double3, Double3, Double3, float> emit)
     {
         double width = patch.Width;
         Span<Double3> planes = stackalloc Double3[4];
-        PatchPlanes(patch, planes);
+        patch.Planes(planes);
         foreach (var reach in hydrology.ReachesIn(patch.Face, a, b, width))
         {
             // At this patch's display scale, narrower strips are subpixel.

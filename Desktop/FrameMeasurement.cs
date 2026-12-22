@@ -37,6 +37,8 @@ internal sealed class FrameMeasurement
             $"First settled present {_settledAfter:F0} ms · {renderer.TileCount} active patches ({renderer.VolumeTileCount} volumetric) · {renderer.DrawnTileCount} drawn"));
         Console.WriteLine(FormattableString.Invariant(
             $"{renderer.TriangleCount:N0} triangles drawn · {renderer.VertexBufferBytes / 1048576.0:F1} MiB raw vertex buffers"));
+        Console.WriteLine(FormattableString.Invariant(
+            $"{renderer.TransitionCellCount:N0} stitched edge segments · last worker batch {renderer.MeshBuildMilliseconds:F1} ms"));
         Console.WriteLine(FormattableString.Invariant($"Cloud geometry: {renderer.CloudInstanceCount:N0} instances, {renderer.CloudTriangleCount:N0} triangles, {renderer.JoinedCloudBankCount:N0} joined pairs"));
         if (_intervals.Count == 0) return;
 

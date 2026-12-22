@@ -72,6 +72,22 @@ public sealed class HydraulicState(TerrainState terrain)
         _exchange.Values.OrderBy(exchange => exchange.Reservoir.Species).ThenBy(exchange => exchange.Reservoir.Landform)
             .ThenBy(exchange => exchange.Reservoir.Feature).ToArray(), _remainder);
 
+    internal HydraulicSnapshot Capture()
+    {
+        if (_cells.Count == 0) return HydraulicSnapshot.Empty;
+        var cells = _cells.OrderBy(pair => pair.Key).Select(pair =>
+        {
+            var sample = pair.Value.Sample(pair.Key);
+            double datum = terrain.Planet.Radius;
+            return sample with
+            {
+                Surface = datum + Math.Round((sample.Surface - datum) * 256) / 256,
+                Volume = Math.Round(sample.Volume * 4096) / 4096
+            };
+        }).ToArray();
+        return new(cells);
+    }
+
     internal void Restore(HydraulicSave state)
     {
         _cells.Clear();
@@ -164,7 +180,7 @@ public sealed class HydraulicState(TerrainState terrain)
         {
             var neighbor = id.Neighbor(face);
             if (!_cells.TryGetValue(neighbor, out var other) || other.Geometry.Capacity == 0 ||
-                other.Volume > 0 && other.Species != cell.Species ||
+                other.Volume + other.Displaced > MinimumFlux && other.Species != cell.Species ||
                 (formerlyOpen & (1 << face)) == 0 && !Portal(id, face).Open)
                 continue;
             double amount = Math.Min(cell.Displaced,
@@ -194,6 +210,7 @@ public sealed class HydraulicState(TerrainState terrain)
     private void Step()
     {
         long started = Stopwatch.GetTimestamp();
+        int priorCellCount = _cells.Count;
         var processing = _awake.Order().ToArray();
         _awake.Clear();
         _transfers.Clear();
@@ -275,7 +292,7 @@ public sealed class HydraulicState(TerrainState terrain)
             cell.Flow = transfer.Flow;
             Wake(id);
         }
-        if (moved || _transfers.Count > 0) Revision++;
+        if (moved || _transfers.Count > 0 || _cells.Count != priorCellCount) Revision++;
         _stepMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 

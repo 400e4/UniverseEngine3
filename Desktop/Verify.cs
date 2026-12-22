@@ -624,24 +624,6 @@ internal static partial class Verify
         }
         Require(waterTriangles > 0, "ocean mesh retains the wet side of the shoreline");
 
-        var dryProfile = PlanetProfile.For(PlanetClass.Rocky) with { Relief = .01, Caves = false };
-        var dryWorld = new Planet(new(18,2),12345,180,dryProfile,type: PlanetClass.Rocky);
-        var dryDirection = dryWorld.Landing.Unit;
-        double drySurface = dryWorld.Radius + dryWorld.Height(dryDirection);
-        double floodedSea = drySurface - .5;
-        var floodedProfile = dryWorld.Profile with { SeaLevel = (floodedSea-dryWorld.Radius)/dryWorld.Relief };
-        var floodedWorld = new Planet(dryWorld.Id,dryWorld.Seed,dryWorld.Radius,floodedProfile,
-            dryWorld.Gravity,dryWorld.Class,terrainVersion: dryWorld.TerrainVersion);
-        var excavationCenter = dryDirection * (floodedWorld.Radius+floodedWorld.Height(dryDirection));
-        var floodedEdit = new TerrainEdit(excavationCenter,1.8,1,
-            Flood: new(SurfaceLiquid.Water,floodedWorld.LiquidRadius!.Value,LiquidLandform.Sea),FloodRevision: 1);
-        var floodedPatch = Patch.AtDirection(dryDirection,7);
-        var floodedMesh = PlanetMesh.Build(floodedWorld,new(floodedPatch,true,1),[floodedEdit]);
-        var floodedTriangles = floodedMesh.Vertices.Where(vertex => vertex.Surface.W == 1).ToArray();
-        Require(floodedTriangles.Length > 0 && floodedTriangles.All(vertex =>
-                (new Double3(vertex.Position.X,vertex.Position.Y,vertex.Position.Z) +
-                 floodedMesh.Origin - excavationCenter).Length <= floodedEdit.Radius + .2),
-            "connected sea water is clipped to the opening of a dry-terrain excavation");
         Console.WriteLine($"Verified clipped ocean shoreline mesh ({waterTriangles} water triangles)");
     }
 

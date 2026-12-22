@@ -1,4 +1,5 @@
 ﻿using System.Numerics;
+using System.Text.Json.Serialization;
 using Universe.Generation;
 
 namespace Universe.Simulation;
@@ -8,8 +9,8 @@ public readonly record struct LiquidCellId(long X, long Y, long Z) : IComparable
     public static LiquidCellId At(Double3 point) =>
         new((long)Math.Floor(point.X), (long)Math.Floor(point.Y), (long)Math.Floor(point.Z));
 
-    public Double3 Origin => new(X, Y, Z);
-    public Double3 Center => Origin + new Double3(.5, .5, .5);
+    [JsonIgnore] public Double3 Origin => new(X, Y, Z);
+    [JsonIgnore] public Double3 Center => Origin + new Double3(.5, .5, .5);
 
     public LiquidCellId Neighbor(int face) => face switch
     {
