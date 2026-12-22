@@ -1,10 +1,31 @@
 using Universe.Generation;
+using Universe.Rendering;
 
 internal readonly record struct RiverView(Double3 Bank, Double3 River, double Altitude, SurfaceLiquid Species)
 {
     public OrbitView Orbit() => new(Bank, Altitude);
     public OrbitView Orbit(Planet planet, double? clearance) =>
         new(Bank, clearance is double distance ? planet.Height(Bank) + distance : Altitude);
+
+    public (Double3 Point, PlanetCamera Camera) MiningView(Planet planet, double clearance)
+    {
+        var bank = Bank;
+        var river = River;
+        for (int i = 0; i < 20; i++)
+        {
+            var middle = (bank + river).Unit;
+            var bottom = planet.Surface(middle);
+            if (planet.LiquidAt(middle) is { Radius: var level } && bottom.Length < level - .35)
+                river = middle;
+            else bank = middle;
+        }
+        var target = planet.Surface(river);
+        var towardRiver = (River - Bank).Unit;
+        var along = Double3.Cross(river, towardRiver).Unit;
+        var eye = planet.Surface(target - towardRiver * 3 - along * 7) + river * clearance;
+        var look = (target + towardRiver * 7 + along * 18 - eye).Unit;
+        return (target, new(eye, look, river, false, 0));
+    }
 
     public static RiverView? Find(Planet planet, Double3 from)
     {

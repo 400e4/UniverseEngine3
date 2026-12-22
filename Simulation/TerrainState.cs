@@ -45,6 +45,7 @@ public sealed class TerrainState(Planet planet)
         (end is null || end.Value.Length <= Planet.Radius * 4);
 
     public double Sample(Double3 point) => _edits.Sample(Planet, point);
+    internal double SampleAtAltitude(Double3 point, double altitude) => _edits.Sample(Planet, point, altitude);
 
     internal LiquidReservoir? ProceduralReservoir(Double3 point) => TerrainField.ProceduralReservoir(Planet, point);
 

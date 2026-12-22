@@ -20,6 +20,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
     private TerrainState _terrain;
     private TerrainSnapshot _visibleTerrain = null!;
     private TerrainSnapshot _wantedTerrain = null!;
+    private int _publishedTerrainRevision;
     private readonly CommandList _commands;
     private readonly DeviceBuffer _frameBuffer;
     private DeviceBuffer _offsetBuffer;
@@ -70,6 +71,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
     public int CloudTriangleCount { get; private set; }
     public int JoinedCloudBankCount => CloudInstanceCount > 0 ? _clouds.MergedBankCount : 0;
     public double MeshBuildMilliseconds { get; private set; }
+    public int PublishedTerrainRevision => _publishedTerrainRevision;
     public int TransitionCellCount { get; private set; }
 
     private sealed record GpuMesh(Double3 Origin, DeviceBuffer Buffer, uint Count, float Radius);
@@ -195,6 +197,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
         _terrain = terrain;
         _visibleTerrain = TerrainSnapshot.Unmodified(terrain.Planet);
         _wantedTerrain = _visibleTerrain;
+        _publishedTerrainRevision = 0;
         _atmosphere = AtmosphereUniform.From(terrain.Planet);
         _clouds.Reset();
         foreach (var mesh in _meshes.Values) _device.DisposeWhenIdle(mesh.Buffer);
@@ -266,6 +269,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
 
             _visible = _wanted;
             _visibleTerrain = _wantedTerrain;
+            _publishedTerrainRevision = _lastRevision;
             TransitionCellCount = _visible.Sum(tile => CountTransitions(tile.EdgeStitches));
             DeepestLevel = _visible.Max(tile => tile.Patch.Level);
             _surfaceVisible = _visible.Any(tile => tile.Volume);

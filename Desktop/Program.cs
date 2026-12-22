@@ -114,18 +114,22 @@ try
         if (options.ViewElevation is double viewElevation) walker.Aim(0,viewElevation*Math.PI/180-walker.Pitch);
         if (options.MineDemo)
         {
-            if (!profile.Solid || options.Orbit) throw new ArgumentException("--mine-demo requires a solid planet in surface mode.");
+            if (!profile.Solid || options.Orbit && !options.River)
+                throw new ArgumentException("--mine-demo requires a solid planet in surface mode or --river.");
             walker.Aim(0,-.63);
         }
         bool orbit = options.Orbit || !profile.Solid || initialSystem is not null && !options.MineDemo;
         var orbitView = new OrbitView(options.ComparisonDirection ?? body.ObservationDirection,options.OrbitAltitude,
             options.Orbit || initialSystem is not null && orbit ? options.ViewElevation : null, comparisonReference?.Heading);
         RiverView? river = null;
+        (Double3 Point, PlanetCamera Camera)? riverMine = null;
         if (options.River)
         {
             river = RiverView.Find(body, body.ObservationDirection) ??
                 throw new ArgumentException("This world has no accessible rivers. Try --seed 19 --atmosphere-reference Earth --terrain-v7 --river.");
             orbitView = river.Value.Orbit(body, options.RiverClearance);
+            if (options.MineDemo)
+                riverMine = river.Value.MiningView(body, options.RiverClearance ?? 6);
             Console.WriteLine(FormattableString.Invariant(
                 $"River bank: {Math.Asin(river.Value.Bank.Y) * 180 / Math.PI:F5},{Math.Atan2(river.Value.Bank.Z, river.Value.Bank.X) * 180 / Math.PI:F5} ({river.Value.Species})"));
         }
@@ -138,6 +142,7 @@ try
         float miningPulse = 0;
         var clock = Stopwatch.StartNew();
         var measurement = new FrameMeasurement();
+        double? miningStarted = null;
         var held = new HashSet<Key>();
         var pressed = new HashSet<Key>();
         double previous = 0, nextTitle = 0, lastFpsSample = clock.Elapsed.TotalSeconds;
@@ -361,7 +366,7 @@ try
                 held.Clear();
                 CaptureMouse(!showBrowser && window.Focused);
             }
-            var desiredCamera = scene?.Camera(options.OrbitAltitude) ?? flight?.Camera(localReference,
+            var desiredCamera = riverMine?.Camera ?? scene?.Camera(options.OrbitAltitude) ?? flight?.Camera(localReference,
                     profile.Solid && flight.Altitude < PatchStream.SurfaceCameraTransitionAltitude) ??
                 approach?.Camera ?? (orbit ? orbitalCamera : surfaceCamera);
             if (!systemPreview && (flight is null || renderer.SystemView?.TerrainWeight > 0)) renderer.Update(desiredCamera);
@@ -396,19 +401,34 @@ try
             }
             if (options.MineDemo && renderer.Ready && terrain.Revision == 0)
             {
-                if (!walker.Mine()) throw new InvalidOperationException("Demo mining ray missed.");
+                miningStarted = clock.Elapsed.TotalMilliseconds;
+                if (riverMine is { } demo)
+                {
+                    if (!terrain.Mine(demo.Point + demo.Point.Unit * 3, -demo.Point.Unit))
+                        throw new InvalidOperationException("River demo mining ray missed.");
+                }
+                else if (!walker.Mine()) throw new InvalidOperationException("Demo mining ray missed.");
+                Console.WriteLine(FormattableString.Invariant(
+                    $"Mining input and terrain state: {clock.Elapsed.TotalMilliseconds-miningStarted.Value:F1} ms"));
                 miningPulse = 1;
-                measurement.Reset(clock.Elapsed.TotalMilliseconds);
+                measurement.Reset(miningStarted.Value);
                 renderer.Draw(camera,(float)now,overlay);
                 presentedFrames++;
                 continue;
             }
             renderer.Draw(camera,(float)now,overlay,overlayOnly: systemPreview);
+            if (miningStarted is double started && renderer.PublishedTerrainRevision == terrain.Revision)
+            {
+                Console.WriteLine(FormattableString.Invariant(
+                    $"Mining input to first updated present: {clock.Elapsed.TotalMilliseconds-started:F1} ms"));
+                miningStarted = null;
+            }
             presentedFrames++;
             if (options.Frames > 0)
             {
                 bool settled = flight is not null ? !options.Destination.HasValue || flight.Arrived :
-                    systemPreview || renderer.Ready && !loadingSurface && approach is null;
+                    systemPreview || (options.MineDemo ? terrain.Revision > 0 && !miningStarted.HasValue : renderer.Ready) &&
+                        !loadingSurface && approach is null;
                 measurement.Record(settled,clock.Elapsed.TotalMilliseconds);
                 if (measurement.Frames >= options.Frames)
                 {

@@ -25,7 +25,7 @@ internal sealed class TerrainEditIndex
         }
     }
 
-    public double Sample(Planet planet, Double3 point)
+    public double Sample(Planet planet, Double3 point, double? altitude = null)
     {
         List<TerrainEdit>? single = null;
         List<TerrainEdit>? merged = null;
@@ -40,7 +40,9 @@ internal sealed class TerrainEditIndex
             }
         }
         merged?.Sort(CompareRevision);
-        return TerrainField.Sample(planet, point, CollectionsMarshal.AsSpan(merged ?? single));
+        var edits = CollectionsMarshal.AsSpan(merged ?? single);
+        return altitude is double height ? TerrainField.SampleAtAltitude(planet, point, height, edits) :
+            TerrainField.Sample(planet, point, edits);
     }
 
     public TerrainEdit[] Query(Double3 center, double extent)

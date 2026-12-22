@@ -63,29 +63,52 @@ internal readonly record struct OpenVolume(double Capacity, double Bottom, doubl
 {
     public static OpenVolume Measure(TerrainState terrain, LiquidCellId id, bool import,
         out Dictionary<LiquidReservoirId, int>? reservoirs)
+        => MeasureEdit(terrain, id, import, null, out reservoirs, out _);
+
+    public static OpenVolume MeasureEdit(TerrainState terrain, LiquidCellId id, bool import, TerrainEdit? edit,
+        out Dictionary<LiquidReservoirId, int>? reservoirs, out OpenVolume edited)
     {
         var origin = id.Origin;
-        int open = 0;
-        double bottom = double.PositiveInfinity, top = 0;
+        int open = 0, after = 0;
+        double bottom = double.PositiveInfinity, top = 0, nextBottom = double.PositiveInfinity, nextTop = 0;
         reservoirs = null;
+        var planet = terrain.Planet;
         for (int z = 0; z < 4; z++)
         for (int y = 0; y < 4; y++)
         for (int x = 0; x < 4; x++)
         {
             var point = origin + new Double3((x + .5) / 4, (y + .5) / 4, (z + .5) / 4);
-            if (terrain.Sample(point) <= 0) continue;
-            open++;
             double height = point.Length;
+            var up = point.Unit;
+            double ground = planet.Height(up);
+            double altitude = height - planet.Radius - ground;
+            double field = terrain.SampleAtAltitude(point, altitude);
+            if (edit is { } brush && brush.Apply(point, field) > 0)
+            {
+                after++;
+                nextBottom = Math.Min(nextBottom, height);
+                nextTop = Math.Max(nextTop, height);
+            }
+            if (field <= 0) continue;
+            open++;
             bottom = Math.Min(bottom, height);
             top = Math.Max(top, height);
-            if (!import || terrain.ProceduralReservoir(point) is not { Id: var source }) continue;
+            if (!import || altitude < 0 || planet.ReservoirAt(up) is not { Id: var source, Liquid.Radius: var level } ||
+                height >= level) continue;
             reservoirs ??= [];
             reservoirs[source] = reservoirs.GetValueOrDefault(source) + 1;
         }
         var bounds = id.RadialBounds();
-        if (open == 0) return new(0, bounds.Low, bounds.High);
-        const double halfDiagonal = .21650635094610965; // sqrt(3) / 8
-        return new(open / 64.0, Math.Max(bounds.Low, bottom - halfDiagonal), Math.Min(bounds.High, top + halfDiagonal));
+        var before = Volume(open, bottom, top, bounds);
+        edited = edit.HasValue ? Volume(after, nextBottom, nextTop, bounds) : before;
+        return before;
+
+        static OpenVolume Volume(int count, double low, double high, (double Low, double High) bounds)
+        {
+            const double halfDiagonal = .21650635094610965;
+            return count == 0 ? new(0, bounds.Low, bounds.High) :
+                new(count / 64.0, Math.Max(bounds.Low, low - halfDiagonal), Math.Min(bounds.High, high + halfDiagonal));
+        }
     }
 }
 
