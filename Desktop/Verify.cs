@@ -1,4 +1,4 @@
-using Universe.Gameplay;
+﻿using Universe.Gameplay;
 using Universe.Generation;
 using Universe.Rendering;
 using Universe.Simulation;
@@ -69,6 +69,7 @@ internal static partial class Verify
         }
 
         VerifyGeomorphology();
+        VerifyTerrainAuthority();
         VerifyV6RiverMeanders();
         VerifyCaveRoof();
         VerifyOceanCoverage();
@@ -371,7 +372,7 @@ internal static partial class Verify
         var right = left with { X = left.X+1 };
         var up = left.Direction(1,.5);
         var surface = body.Surface(up);
-        var roofBrush = new Excavation(surface-up*2.15,1.8,1);
+        var roofBrush = new TerrainEdit(surface-up*2.15,1.8,1);
         var roof = PlanetMesh.Build(body,new(left,true,1),[roofBrush]);
         int nearSkin = 0;
         for (int i = 0; i < roof.Vertices.Length; i += 3)
@@ -386,7 +387,7 @@ internal static partial class Verify
         }
         Require(nearSkin > 4, "thin cave roof keeps its outer surface");
 
-        var brush = new Excavation(surface-up*.65,1.8,2);
+        var brush = new TerrainEdit(surface-up*.65,1.8,2);
         double rimExtent = brush.Radius + .15;
         var planeNormal = Double3.Cross(left.Direction(1,0),left.Direction(1,1)).Unit;
         var leftEdge = EdgeVertices(PlanetMesh.Build(body,new(left,true,2),[brush]));
@@ -581,7 +582,7 @@ internal static partial class Verify
             min = Math.Min(min,coverage);
             max = Math.Max(max,coverage);
         }
-        Console.WriteLine($"Ocean dry land across 16 seeds and three scales: {min:P2}–{max:P2}");
+        Console.WriteLine($"Ocean dry land across 16 seeds and three scales: {min:P2}â€“{max:P2}");
     }
 
     private static void VerifyOceanMeshShoreline()
@@ -630,8 +631,8 @@ internal static partial class Verify
         var floodedWorld = new Planet(dryWorld.Id,dryWorld.Seed,dryWorld.Radius,floodedProfile,
             dryWorld.Gravity,dryWorld.Class,terrainVersion: dryWorld.TerrainVersion);
         var excavationCenter = dryDirection * (floodedWorld.Radius+floodedWorld.Height(dryDirection));
-        var floodedEdit = new Excavation(excavationCenter,1.8,1,
-            new(SurfaceLiquid.Water,floodedWorld.LiquidRadius!.Value,LiquidLandform.Sea),1);
+        var floodedEdit = new TerrainEdit(excavationCenter,1.8,1,
+            Flood: new(SurfaceLiquid.Water,floodedWorld.LiquidRadius!.Value,LiquidLandform.Sea),FloodRevision: 1);
         var floodedPatch = Patch.AtDirection(dryDirection,7);
         var floodedMesh = PlanetMesh.Build(floodedWorld,new(floodedPatch,true,1),[floodedEdit]);
         var floodedTriangles = floodedMesh.Vertices.Where(vertex => vertex.Surface.W == 1).ToArray();

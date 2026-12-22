@@ -1,58 +1,51 @@
-using Universe.Generation;
+﻿using Universe.Generation;
 
 namespace Universe.Simulation;
-
-public readonly record struct Excavation(Double3 Center, double Radius, int Revision,
-    PlanetLiquid? Flood = null, int FloodRevision = 0)
-{
-    private const double InterpolationMargin = 3;
-    public double InfluenceRadius => Radius + InterpolationMargin;
-
-    public double Apply(Double3 p, double density)
-    {
-        var distanceSquared = (p-Center).LengthSquared;
-        if (distanceSquared >= InfluenceRadius*InfluenceRadius) return density;
-        return Math.Max(density, Radius-Math.Sqrt(distanceSquared));
-    }
-}
 
 public sealed class TerrainState(Planet planet)
 {
     public const double EditableDepth = 31;
-    private const int CellSize = 16;
-    private readonly Dictionary<(int X, int Y, int Z), List<Excavation>> _cells = [];
-    private readonly HashSet<int> _knownEdits = [];
+    private readonly TerrainEditIndex _edits = new();
     private readonly Dictionary<int, (PlanetLiquid Liquid, int Revision)> _flooded = [];
     public Planet Planet { get; } = planet;
     public int Revision { get; private set; }
-    public SerializableExcavation[] Edits =>
-        _cells.Values
-            .SelectMany(edits => edits)
-            .Distinct()
-            .OrderBy(edit => edit.Revision)
-            .Select(edit => new SerializableExcavation(edit.Center.X, edit.Center.Y, edit.Center.Z, edit.Radius, edit.Revision))
-            .ToArray();
+    public SerializableExcavation[] Edits => _edits.Edits.Select(edit => edit.Serialize()).ToArray();
 
     public void Restore(IEnumerable<SerializableExcavation> edits)
     {
         foreach (var serialized in edits.OrderBy(edit => edit.Revision))
         {
-            var edit = new Excavation(
-                new Double3(serialized.X, serialized.Y, serialized.Z),
-                serialized.Radius,
-                serialized.Revision);
-            if (!_knownEdits.Add(edit.Revision)) continue;
-            Revision = Math.Max(Revision, serialized.Revision);
-            Add(edit);
+            if (serialized.Revision <= Revision || _edits.Contains(serialized.Revision)) continue;
+            var point = new Double3(serialized.X, serialized.Y, serialized.Z);
+            Double3? end = serialized is { EndX: double x, EndY: double y, EndZ: double z } ? new(x, y, z) : null;
+            if (!ValidEdit(point, end, serialized.Radius, serialized.Operation)) continue;
+            Revision = serialized.Revision;
+            Add(new(point, serialized.Radius, serialized.Revision, serialized.Operation, end));
         }
     }
 
-    public double Sample(Double3 p)
+    public TerrainEdit Edit(TerrainOperation operation, Double3 start, double radius, Double3? end = null)
     {
-        double density = Planet.Density(p);
-        if (_cells.TryGetValue(Cell(p), out var edits))
-            foreach (var edit in edits) density = edit.Apply(p, density);
-        return density;
+        if (!ValidEdit(start, end, radius, operation))
+            throw new ArgumentException("Invalid terrain brush or non-solid planet.");
+        var edit = new TerrainEdit(start, radius, checked(++Revision), operation, end);
+        Add(edit);
+        return edit;
+    }
+
+    private bool ValidEdit(Double3 start, Double3? end, double radius, TerrainOperation operation) =>
+        Planet.Profile.Solid && operation is TerrainOperation.Excavate or TerrainOperation.Deposit &&
+        radius > 0 && radius <= Planet.Radius * 2 && start.Length <= Planet.Radius * 4 &&
+        (end is null || end.Value.Length <= Planet.Radius * 4);
+
+    public double Sample(Double3 point) => _edits.Sample(Planet, point);
+
+    public TerrainSample Inspect(Double3 point)
+    {
+        var up = point.Unit;
+        double altitude = Planet.Height(up);
+        double depth = Planet.Radius + altitude - point.Length;
+        return new(Sample(point), Planet.GroundColor(up, altitude, depth));
     }
 
     public PlanetLiquid? LiquidAt(Double3 point)
@@ -64,8 +57,7 @@ public sealed class TerrainState(Planet planet)
             radius < Planet.Radius + Planet.Height(up))
             liquid = null;
 
-        if (!_cells.TryGetValue(Cell(point), out var edits)) return liquid;
-        foreach (var edit in edits)
+        foreach (var edit in _edits.Query(point, 0))
         {
             if (!_flooded.TryGetValue(edit.Revision, out var flood) ||
                 radius >= flood.Liquid.Radius || (point - edit.Center).LengthSquared >= edit.Radius * edit.Radius)
@@ -75,7 +67,7 @@ public sealed class TerrainState(Planet planet)
         return liquid;
     }
 
-    public static double ExcavatedSurface(Double3 up, double ground, ReadOnlySpan<Excavation> edits)
+    public static double ExcavatedSurface(Double3 up, double ground, ReadOnlySpan<TerrainEdit> edits)
     {
         double open = ground;
         bool extended;
@@ -84,6 +76,7 @@ public sealed class TerrainState(Planet planet)
             extended = false;
             foreach (var edit in edits)
             {
+                if (edit.Operation != TerrainOperation.Excavate || edit.End.HasValue) continue;
                 double center = Double3.Dot(up, edit.Center);
                 double lateral = (edit.Center - up * center).LengthSquared;
                 double section = edit.Radius * edit.Radius - lateral;
@@ -105,19 +98,14 @@ public sealed class TerrainState(Planet planet)
         if (Planet.Radius + Planet.Height(center.Unit) - center.Length > EditableDepth - radius)
             return false;
 
-        var edit = new Excavation(center, radius, ++Revision);
-        _knownEdits.Add(edit.Revision);
-        Add(edit);
+        Edit(TerrainOperation.Excavate, center, radius);
         return true;
     }
 
-    private void Add(Excavation edit)
+    private void Add(TerrainEdit edit)
     {
-        foreach (var cell in Cells(edit.Center, edit.InfluenceRadius))
-        {
-            if (!_cells.TryGetValue(cell, out var list)) _cells[cell] = list = [];
-            list.Add(edit);
-        }
+        _edits.Add(edit);
+        if (edit.Operation != TerrainOperation.Excavate || edit.End.HasValue) return;
 
         PlanetLiquid? source = FindSource(edit);
         foreach (var neighbor in Neighbors(edit))
@@ -128,7 +116,7 @@ public sealed class TerrainState(Planet planet)
         }
         if (source is not { } liquid) return;
 
-        var pending = new Queue<Excavation>();
+        var pending = new Queue<TerrainEdit>();
         Wet(edit);
         while (pending.TryDequeue(out var current))
         {
@@ -136,7 +124,7 @@ public sealed class TerrainState(Planet planet)
                 if (Connected(current, neighbor, liquid.Radius)) Wet(neighbor);
         }
 
-        void Wet(Excavation hole)
+        void Wet(TerrainEdit hole)
         {
             if (_flooded.TryGetValue(hole.Revision, out var prior) && prior.Liquid.Radius >= liquid.Radius) return;
             _flooded[hole.Revision] = (liquid, Revision);
@@ -144,7 +132,7 @@ public sealed class TerrainState(Planet planet)
         }
     }
 
-    private PlanetLiquid? FindSource(Excavation edit)
+    private PlanetLiquid? FindSource(TerrainEdit edit)
     {
         if (Planet.LiquidRadius is null && Planet.Geology is null) return null;
         var radial = edit.Center.Unit;
@@ -174,18 +162,14 @@ public sealed class TerrainState(Planet planet)
         }
     }
 
-    private IEnumerable<Excavation> Neighbors(Excavation excavation)
+    private IEnumerable<TerrainEdit> Neighbors(TerrainEdit excavation)
     {
-        var seen = new HashSet<int>();
-        foreach (var cell in Cells(excavation.Center, excavation.Radius))
-        {
-            if (!_cells.TryGetValue(cell, out var edits)) continue;
-            foreach (var edit in edits)
-                if (edit.Revision != excavation.Revision && seen.Add(edit.Revision)) yield return edit;
-        }
+        foreach (var edit in _edits.Query(excavation.Center, excavation.Radius))
+            if (edit.Revision != excavation.Revision && edit.Operation == TerrainOperation.Excavate && !edit.End.HasValue)
+                yield return edit;
     }
 
-    private static bool Connected(Excavation a, Excavation b, double level)
+    private static bool Connected(TerrainEdit a, TerrainEdit b, double level)
     {
         var axis = b.Center - a.Center;
         double distance = axis.Length;
@@ -228,31 +212,9 @@ public sealed class TerrainState(Planet planet)
         return false;
     }
 
-    public Excavation[] Snapshot(Double3 center, double extent)
-    {
-        var edits = new HashSet<Excavation>();
-        foreach (var cell in Cells(center, extent))
-            if (_cells.TryGetValue(cell, out var list))
-                foreach (var edit in list)
-                    if ((edit.Center-center).LengthSquared <= Math.Pow(extent + edit.InfluenceRadius, 2))
-                        edits.Add(edit);
-        return edits.OrderBy(edit => edit.Revision).Select(edit =>
+    public TerrainEdit[] Snapshot(Double3 center, double extent) =>
+        _edits.Query(center, extent).Select(edit =>
             _flooded.TryGetValue(edit.Revision, out var flood)
                 ? edit with { Flood = flood.Liquid, FloodRevision = flood.Revision }
                 : edit).ToArray();
-    }
-
-    private static (int X, int Y, int Z) Cell(Double3 p) =>
-        ((int)Math.Floor(p.X/CellSize), (int)Math.Floor(p.Y/CellSize), (int)Math.Floor(p.Z/CellSize));
-
-    private static IEnumerable<(int, int, int)> Cells(Double3 p, double extent)
-    {
-        var bounds = new Double3(extent, extent, extent);
-        var a = Cell(p-bounds);
-        var b = Cell(p+bounds);
-        for (int z = a.Z; z <= b.Z; z++)
-        for (int y = a.Y; y <= b.Y; y++)
-        for (int x = a.X; x <= b.X; x++)
-            yield return (x,y,z);
-    }
 }

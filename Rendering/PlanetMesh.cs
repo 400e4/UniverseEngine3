@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using Universe.Generation;
 using Universe.Simulation;
 
@@ -48,7 +48,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
     private static readonly int[,] Faces = { {0,1,3,2}, {4,5,7,6}, {0,1,5,4}, {2,3,7,6}, {0,2,6,4}, {1,3,7,5} };
     private readonly record struct Sample(Double3 P, double Field, double Depth);
     
-    public static PlanetMesh Build(Planet planet, TileKey key, Excavation[] edits)
+    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits)
     {
         var patch = key.Patch;
         var origin = patch.Origin(planet);
@@ -76,8 +76,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             {
                 double h = Layers[layer];
                 var p = ups[i] * (planet.Radius + heights[i] + h);
-                double density = planet.DensityAtAltitude(p, h);
-                foreach (var edit in edits) density = edit.Apply(p, density);
+                double density = TerrainField.SampleAtAltitude(planet, p, h, edits);
                 field[layer * columns + i] = new(p, density, -h);
             }
 
@@ -218,8 +217,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 hash ^= hash >> 15;
                 if (hash % 13 > 2 || point.Length < (planet.LiquidAt(ups[i])?.Radius ?? 0) + .4 ||
                     (point-planet.Landing).Length < 3) continue;
-                double ground = planet.DensityAtAltitude(point-ups[i]*.12,-.12);
-                foreach (var edit in edits) ground = edit.Apply(point-ups[i]*.12,ground);
+                double ground = TerrainField.SampleAtAltitude(planet, point-ups[i]*.12, -.12, edits);
                 if (ground > 0) continue;
                 var tint = hash % 2 == 0 ? new Vector3(.32f,.83f,.78f) : new Vector3(.80f,.36f,.64f);
                 double size = .32 + (hash%106) / 92.0;

@@ -7,7 +7,7 @@ The [project specification](TERRAIN_HYDROLOGY_SPECIFICATION.md) defines the scop
 | Gate | Implementation and validation | Status |
 | --- | --- | --- |
 | Baseline | Preserve the original sources and record the live verifier, targeted failure reproductions and matched Vulkan measurements. | Verified |
-| Terrain authority | Share field evaluation between collision, material queries and worker snapshots. Add ordered excavation and deposition, spatial indexing and backward-compatible persistence. Verify deterministic CSG and immutable snapshots. | Open |
+| Terrain authority | Share field evaluation between collision, material queries and worker snapshots. Add ordered excavation and deposition, spatial indexing and backward-compatible persistence. Verify deterministic CSG and immutable snapshots. | Verified |
 | Terrain continuity | Balance neighboring patches, share sample positions and face triangulation and stitch 2:1 volumetric boundaries. Keep edit detail independent of camera selection and publish complete mesh sets. Measure actual boundary positions and topology. | Open |
 | Hydraulic state | Compute sparse open capacity and face apertures from the terrain field. Account for procedural reservoirs, local flow, disconnection and displaced liquid. Verify conservation and gravity across regions. | Open |
 | Coupling, rendering and diagnostics | Persist liquid and terrain together. Integrate with the desktop simulation and Vulkan patch publication. Validate the acceptance scenes, matched rendered views, time and memory. | Open |
@@ -45,3 +45,9 @@ Reproduce with `dotnet Desktop/bin/Release/net10.0/Desktop.dll --legacy-terrain-
 | Edited coarse mesh, single-thread mean of 40 builds | 34,941 vertices, 13.09 ms, 7,661,689 allocated bytes per build. |
 
 Baseline Vulkan command used seed 19, `--terrain-v7 --atmosphere-reference Earth --terrain-comparison '-22.77554944,92.83408592' --orbit-altitude 72000 --view-elevation -88 --sun-elevation 35 --clear-skies --frames 80 --no-vsync`. GTX 1050, 1280 × 770, 420 active patches, 43,010 triangles drawn, 50.5 MiB raw vertex buffers. First settled present 880 ms, p95 present interval 16.68 ms and offscreen recording plus GPU execution 2.47 ms per frame across 48 frames. This is a matched orbital workload, separate from the edited mesh probe.
+
+### Terrain authority
+
+The planet's seeded height and caves remain the procedural base. Ordered analytic sphere and capsule edits compose with its field, including solid deposition and re-excavation. The edit index selects a cell width per brush bounds and looks up only occupied cells. Worker sampling and collision call the same field composition. Legacy spherical edit JSON restores without new fields. The gameplay mining brush still has its original reach and depth limit.
+
+Release build and the full verifier passed. New checks at radii 180 m, 6,371 km and one billion metres compare 1,323 live, worker and serialized queries, test immutable snapshots, and exercise excavation, deposition and legacy JSON. The legacy flood labels remain in use pending the hydraulic-state milestone.

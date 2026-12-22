@@ -1,11 +1,11 @@
-using Universe.Generation;
+﻿using Universe.Generation;
 using Universe.Simulation;
 
 namespace Universe.Rendering;
 
 internal static class InlandLiquidMesh
 {
-    internal static void Build(Planet planet, TileKey key, int grid, Double3[] ups, double[] heights, Excavation[] edits,
+    internal static void Build(Planet planet, TileKey key, int grid, Double3[] ups, double[] heights, TerrainEdit[] edits,
         Action<Double3, Double3, Double3, float> emit)
     {
         var patch = key.Patch;
@@ -23,7 +23,7 @@ internal static class InlandLiquidMesh
     private readonly record struct LakePoint(Double3 Direction, double Height, int Basin);
 
     private static void Lakes(Planet planet, PlanetHydrology hydrology, TileKey key, Double3[] ups,
-        double[] heights, Excavation[] edits, int grid, Action<Double3, Double3, Double3, float> emit)
+        double[] heights, TerrainEdit[] edits, int grid, Action<Double3, Double3, Double3, float> emit)
     {
         var points = new LakePoint[ups.Length];
         for (int i = 0; i < ups.Length; i++) points[i] = Point(ups[i], heights[i]);
@@ -106,7 +106,7 @@ internal static class InlandLiquidMesh
         }
     }
 
-    private static void Excavations(Planet planet, Patch patch, Excavation[] edits,
+    private static void Excavations(Planet planet, Patch patch, TerrainEdit[] edits,
         Action<Double3, Double3, Double3, float> emit)
     {
         Span<Double3> planes = stackalloc Double3[4];

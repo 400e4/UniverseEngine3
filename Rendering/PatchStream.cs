@@ -1,4 +1,4 @@
-using Universe.Generation;
+﻿using Universe.Generation;
 using Universe.Simulation;
 
 namespace Universe.Rendering;
@@ -13,7 +13,7 @@ internal static class PatchStream
     public static double Clearance(Planet body, Double3 eye) =>
         eye.Length - body.Radius - body.Height(eye.Unit);
 
-    public static (TileKey Key, Excavation[] Edits)[] Select(TerrainState terrain, PlanetCamera camera)
+    public static (TileKey Key, TerrainEdit[] Edits)[] Select(TerrainState terrain, PlanetCamera camera)
     {
         var body = terrain.Planet;
         var eye = camera.Eye;
@@ -23,7 +23,7 @@ internal static class PatchStream
         double clearance = Math.Max(0,Clearance(body,eye));
         bool surfaceDetail = body.Profile.Solid &&
             (!orbit || camera.Descending || clearance < SurfaceDetailAltitude);
-        var selected = new List<(TileKey, Excavation[])>();
+        var selected = new List<(TileKey, TerrainEdit[])>();
         int finestLevel = (int)Math.Ceiling(Math.Log2(2 * body.Radius / 17));
         double targetWidth = Math.Max(17,clearance*.1);
         int maxLevel = Math.Clamp((int)Math.Ceiling(Math.Log2(2 * body.Radius / targetWidth)),3,finestLevel);
@@ -56,7 +56,7 @@ internal static class PatchStream
         }
     }
 
-    private static List<(TileKey, Excavation[])> BalanceLeaves(List<(TileKey, Excavation[])> selected)
+    private static List<(TileKey, TerrainEdit[])> BalanceLeaves(List<(TileKey, TerrainEdit[])> selected)
     {
         while (true)
         {
@@ -89,7 +89,7 @@ internal static class PatchStream
             }
 
             if (split.Count == 0) return selected;
-            var balanced = new List<(TileKey, Excavation[])>(selected.Count + split.Count * 3);
+            var balanced = new List<(TileKey, TerrainEdit[])>(selected.Count + split.Count * 3);
             foreach (var tile in selected)
             {
                 var key = tile.Item1;
@@ -112,12 +112,12 @@ internal static class PatchStream
         }
     }
 
-    private static (TileKey Key, Excavation[] Edits)[] AddStitchMasks(List<(TileKey, Excavation[])> selected)
+    private static (TileKey Key, TerrainEdit[] Edits)[] AddStitchMasks(List<(TileKey, TerrainEdit[])> selected)
     {
         var leaves = selected.Select((tile, index) => (tile.Item1.Patch, index))
             .ToDictionary(item => item.Patch, item => item.index);
         int deepest = selected.Max(tile => tile.Item1.Patch.Level);
-        var result = new (TileKey Key, Excavation[] Edits)[selected.Count];
+        var result = new (TileKey Key, TerrainEdit[] Edits)[selected.Count];
 
         for (int i = 0; i < selected.Count; i++)
         {
@@ -155,7 +155,7 @@ internal static class PatchStream
         }
     }
 
-    private static bool Intersects(Patch patch, Excavation edit)
+    private static bool Intersects(Patch patch, TerrainEdit edit)
     {
         Span<Double3> corners = [patch.Direction(0,0), patch.Direction(1,0), patch.Direction(1,1), patch.Direction(0,1)];
         var center = patch.Direction(.5,.5);
