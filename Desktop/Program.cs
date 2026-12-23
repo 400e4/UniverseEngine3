@@ -34,6 +34,7 @@ try
         Console.WriteLine("--verify-terrain");
         Console.WriteLine("--terrain-slice <file.json> (headless field, LOD and liquid inspection)");
         Console.WriteLine("--landing-biome <BiomeId> selects a deterministic safe surface site; options: " + string.Join(", ", Enum.GetNames<BiomeId>()));
+        Console.WriteLine("--benchmark <descent|traversal|rapid-camera|planet-switch> runs deterministic streaming/performance scenarios with --frames");
         Console.WriteLine("--no-session (skip world save and restore for this run)");
         Console.WriteLine("--rock-preview (start near a generated outcrop without loading or saving a session)");
         SystemCommands.PrintHelp();
@@ -82,6 +83,8 @@ try
             new GraphicsDeviceOptions(options.Validation, PixelFormat.R32_Float, !options.NoVsync, ResourceBindingModel.Improved, true, false),
             GraphicsBackend.Vulkan);
         Console.WriteLine($"{device.BackendType} · {device.DeviceName} · {body.Class} · seed {body.Seed} · radius {body.Radius:N0} m");
+        if (options.Benchmark != RuntimeBenchmark.None)
+            Console.WriteLine($"Runtime benchmark: {options.Benchmark}");
         Console.WriteLine($"Atmosphere: {profile.Air.ReferencePressure:G5} Pa · Sun elevation {options.SunElevation:G4}° at landing");
         if (body.Profile.Solid)
         {
@@ -156,7 +159,8 @@ try
                 throw new ArgumentException("--mine-demo requires a solid planet in surface mode.");
             walker.Aim(0,-.63);
         }
-        bool orbit = options.Orbit || !profile.Solid || initialSystem is not null && !options.MineDemo;
+        bool orbit = options.Orbit || options.Benchmark is RuntimeBenchmark.Descent or RuntimeBenchmark.RapidCamera or RuntimeBenchmark.PlanetSwitch ||
+            !profile.Solid || initialSystem is not null && !options.MineDemo;
         var orbitView = new OrbitView(options.ComparisonDirection ?? body.ObservationDirection,options.OrbitAltitude,
             options.Orbit || initialSystem is not null && orbit ? options.ViewElevation : null, comparisonReference?.Heading);
         LandingApproach? approach = null;
@@ -169,6 +173,8 @@ try
         float miningPulse = 0;
         var clock = Stopwatch.StartNew();
         var measurement = new FrameMeasurement();
+        var benchmarkStartFeet = walker.Feet;
+        double benchmarkStartRadius = body.Radius;
         double? miningStarted = null;
         bool descentTrace = Environment.GetEnvironmentVariable("PLANETFALL_DESCENT_TRACE") == "1";
         double? descentTraceStart = null;
@@ -178,6 +184,7 @@ try
         var pressed = new HashSet<Key>();
         double previous = 0, nextTitle = 0, lastFpsSample = clock.Elapsed.TotalSeconds;
         int presentedFrames = 0;
+        int nextPlanetSwitch = 120, planetSwitchIndex = 0;
         const double step = 1.0 / 120;
 
         CaptureMouse(!orbit && !showBrowser && options.Frames == 0);
@@ -300,7 +307,8 @@ try
             bool keyboardDescent = flight is null && !systemPreview && pressed.Contains(Key.Space) && !ImGui.GetIO().WantTextInput;
             if (systemPreview) waitForDescentRelease = true;
             else if (!keyboardDescent && !pointerDescent) waitForDescentRelease = false;
-            bool descendHeld = !systemPreview && window.Focused && !waitForDescentRelease && (keyboardDescent || pointerDescent);
+            bool descendHeld = !systemPreview && window.Focused && !waitForDescentRelease &&
+                (keyboardDescent || pointerDescent || options.Benchmark == RuntimeBenchmark.Descent);
             if (descentTrace && (descentTraceStart.HasValue || renderer.Ready))
             {
                 descentTraceStart ??= now;
@@ -344,6 +352,8 @@ try
             {
                 if (!ImGui.GetIO().WantTextInput)
                     orbitView.Rotate(OrbitAxis(Key.Right,Key.Left)*dt*.76,OrbitAxis(Key.Up,Key.Down)*dt*.76);
+                if (options.Benchmark == RuntimeBenchmark.RapidCamera)
+                    orbitView.Rotate(dt * 2.2, Math.Sin(now * .73) * dt * .65);
                 if (orbitDragging && input.IsMouseDown(MouseButton.Right))
                     orbitView.Rotate(-window.MouseDelta.X*.005,window.MouseDelta.Y*.005);
             }
@@ -361,7 +371,16 @@ try
             {
                 accumulator -= step;
                 if (surfaceReady)
-                    walker.Step(new(Axis(Key.D,Key.A),Axis(Key.W,Key.S),held.Contains(Key.ShiftLeft),jump,held.Contains(Key.Space)),step);
+                {
+                    WalkInput walkInput = new(Axis(Key.D,Key.A),Axis(Key.W,Key.S),held.Contains(Key.ShiftLeft),jump,held.Contains(Key.Space));
+                    if (options.Benchmark == RuntimeBenchmark.Traversal)
+                    {
+                        double phase = clock.Elapsed.TotalSeconds % 8;
+                        walkInput = new(phase < 4 ? .72 : -.72, 1, true, false);
+                        if (phase < step) walker.Aim(.48, 0);
+                    }
+                    walker.Step(walkInput,step);
+                }
                 jump = false;
             }
 
@@ -482,9 +501,23 @@ try
                     systemPreview || (options.MineDemo ? terrain.Revision > 0 && !miningStarted.HasValue : renderer.Ready) &&
                         !loadingSurface && approach is null;
                 measurement.Record(settled,clock.Elapsed.TotalMilliseconds);
+                if (options.Benchmark == RuntimeBenchmark.PlanetSwitch &&
+                    measurement.Frames >= nextPlanetSwitch && measurement.Frames < options.Frames)
+                {
+                    PlanetClass[] switchClasses = [PlanetClass.Terran, PlanetClass.Desert, PlanetClass.Ice, PlanetClass.Lava];
+                    PlanetClass nextClass = switchClasses[planetSwitchIndex++ % switchClasses.Length];
+                    Console.WriteLine($"Benchmark switch #{planetSwitchIndex}: {body.Class} -> {nextClass}");
+                    SelectWorld(new WorldSelection(options.Seed + (ulong)planetSwitchIndex, 0, nextClass));
+                    nextPlanetSwitch += 120;
+                }
                 if (measurement.Frames >= options.Frames)
                 {
                     measurement.Report(renderer,terrain.Revision,window.Width,window.Height,!options.NoVsync);
+                    if (options.Benchmark == RuntimeBenchmark.Traversal)
+                    {
+                        double arcDistance = Math.Acos(Math.Clamp(Double3.Dot(benchmarkStartFeet.Unit, walker.Feet.Unit), -1, 1)) * benchmarkStartRadius;
+                        Console.WriteLine(FormattableString.Invariant($"Walker surface displacement: {arcDistance:F1} m"));
+                    }
                     if (options.Capture is string path)
                     {
                         // ImGui consumes its draw lists when presented, so build the same panel for the capture.
@@ -654,7 +687,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null,
     string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false,
-    BiomeId? LandingBiome = null)
+    BiomeId? LandingBiome = null, RuntimeBenchmark Benchmark = RuntimeBenchmark.None)
 {
     public static Options Parse(string[] args)
     {
@@ -719,6 +752,16 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                         throw new ArgumentException($"Unknown landing biome '{biome}'.");
                     options = options with { LandingBiome = landingBiome };
                     break;
+                case "--benchmark":
+                    options = options with { Benchmark = Value().ToLowerInvariant() switch
+                    {
+                        "descent" => RuntimeBenchmark.Descent,
+                        "traversal" => RuntimeBenchmark.Traversal,
+                        "rapid-camera" => RuntimeBenchmark.RapidCamera,
+                        "planet-switch" => RuntimeBenchmark.PlanetSwitch,
+                        var benchmarkName => throw new ArgumentException($"Unknown benchmark '{benchmarkName}'.")
+                    }};
+                    break;
                 case "--terrain-v4": options = options with { TerrainVersion = Planet.LegacyTerrainVersion }; break;
                 case "--terrain-v5": options = options with { TerrainVersion = Planet.RegionalTerrainVersion }; break;
                 case "--terrain-v6": options = options with { TerrainVersion = Planet.InlandTerrainVersion }; break;
@@ -770,12 +813,16 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
             throw new ArgumentException("Galaxy seeds, body IDs, previews and flight require --system X,Y,Z.");
         if (options.SystemPreview && options.MineDemo)
             throw new ArgumentException("--system-preview and --mine-demo open different views.");
+        if (options.Benchmark != RuntimeBenchmark.None && options.Frames == 0)
+            throw new ArgumentException("--benchmark requires --frames.");
         if (flightRequested && (options.SystemPreview || options.MineDemo))
             throw new ArgumentException("Start flight, the system preview or the mining demo in separate launches.");
         if (options.Capture is not null && options.Frames == 0) options = options with { Frames = 3 };
         return options;
     }
 }
+
+internal enum RuntimeBenchmark { None, Descent, Traversal, RapidCamera, PlanetSwitch }
 
 
 

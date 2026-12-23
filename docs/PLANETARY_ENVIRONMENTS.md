@@ -2,7 +2,7 @@
 
 Planetfall samples body-fixed surface directions using the existing thermal, atmospheric and geomorphology data. System planets inherit stellar luminosity, orbital distance and spectral effects through the generated equilibrium and atmospheric reference temperatures; radius, gravity, rotation and tidal locking already shape terrain and the local thermal field. The sampler also reads pressure and major gas fractions, sediment, local liquid, geology and terrain roughness. It returns explicitly heuristic soil fertility, ice coverage and biological suitability alongside eleven continuous biome weights. Sampling does not depend on camera position, generation order or terrain LOD. `BiomeCatalog` provides temperature and moisture ranges, pressure and biology constraints, transition widths, palettes, rock/soil/ice material preferences, object densities and scale variation. Drylands split into grassland and desert, highlands into rocky and alpine terrain, and frozen areas into plains and polar ice. Volcanic likelihood responds to geological activity and planet class.
 
-The terrain color blends the biome palette and weighted surface material composition with the existing planetary profile. Base colors are sampled at terrain vertices and interpolated across triangles, with fine color noise reduced and terrain lighting kept smooth at orbital LOD. Geometry and environmental props retain the low-poly style. Vegetation and simple low-poly trees use biological suitability, moisture, biome weights, scale preferences and a seeded regional cluster field. Distributed rocks respond to weighted rocky material suitability and avoid existing geological outcrops. The inspector toggle controls plants, trees and stones together. Object placement remains deterministic across streamed patches. Gas bodies and airless worlds have no biological suitability.
+The terrain color blends the biome palette and weighted surface material composition with the existing planetary profile. Base colors are sampled at terrain vertices and interpolated across triangles; the shader interpolates RGB while keeping the discrete material identifier flat. Environmental color noise is kept at broad regional scales, and terrain lighting stays smooth at orbital LOD. Geometry and environmental props retain the low-poly style. Vegetation and simple low-poly trees use biological suitability, moisture, biome weights, scale preferences and a seeded regional cluster field. Distributed rocks respond to weighted rocky material suitability and avoid existing geological outcrops. The inspector toggle controls plants, trees and stones together. Object placement remains deterministic across streamed patches. Gas bodies and airless worlds have no biological suitability.
 
 ## Select a landing biome
 
@@ -20,38 +20,56 @@ Environmental object meshes are deterministic on repeated patch builds. The veri
 
 ## Matched seed 19 captures
 
-Both default-landing frames use seed 19, Terran, 6,371 km radius, 1280x770, 120 settled frames, VSync off and no session. The before frame is baseline commit `875cfc7`; the after frame was captured from the P1 working tree. That capture included the independent hydrology changes now on main commit `455cac4`, so shoreline differences include both hydrology and P1.
+The default-landing and orbital pairs use seed 19, Terran, 6,371 km radius, 1280x770, 120 settled frames, VSync off and no saved session. The baseline was captured from main commit `455cac4`; both baseline and P1 include the same hydrology changes. P1 adds clearer continuous biome color, with land and ocean regions retained and environmental props visible at the selected forest landing.
 
-![Before environmental fields](evidence/planetary-environment-seed19-before.png)
+![Main baseline surface](evidence/planetary-environment-seed19-main-baseline.png)
 
-![After environmental fields](evidence/planetary-environment-seed19-after.png)
+![P1 surface](evidence/planetary-environment-seed19-p1-matched.png)
+
+![Main baseline orbit](evidence/planetary-environment-seed19-main-orbit.png)
+
+![P1 orbit](evidence/planetary-environment-seed19-p1-orbit.png)
 
 ## Diagnostics and limitations
 
+### Automated validation
+
+`dotnet build Desktop\Desktop.csproj -c Release` and `dotnet Desktop\bin\Release\net10.0\Desktop.dll --verify` pass with zero build warnings. Environmental checks cover four deterministic seeds (`0`, `19`, `73`, `12345`) across all 14 planet classes, normalized biome weights and value ranges, smooth nearby samples, cube-sphere continuity, LOD and sampling-order independence, tidal day/night temperature, temperature-sensitive ice, and airless/gas-world biology exclusion. Mesh checks cover deterministic prop placement, stable LOD placement, and local excavation response. The full verifier also exercises terrain authority, traversal, streaming and existing flight/landing behavior.
+
 ### Repeated runtime measurements
 
-Fresh Release runs on the GTX 1050 at 1280x770, VSync off, seed 19 and no saved session. The feature branch is based on main commit `455cac4`, which includes independently validated hydrology changes. Present intervals include frame-loop and presentation blocking; they are not GPU timings. Environmental-object totals count objects stored in active patch meshes, including meshes not drawn in that view.
+Fresh Release runs on the GTX 1050 at 1280x770, VSync off, seed 19 and no saved session. Baseline uses main commit `455cac4`; P1 runs use the feature branch. Present intervals include startup, streaming and presentation blocking, and are not GPU timings. Settled frame count excludes intervals before the renderer reports full visible coverage; all presented intervals remain in the percentile calculation. Environmental-object totals count objects stored in active patch meshes, including meshes not drawn in that view. Raw vertex-buffer bytes and process working set are both reported.
+
+The 600-settled-frame comparison is the stable stationary baseline. Scene, resolution and command flags are matched.
+
+| Scenario | Revision | Mean / median / p95 / p99 (ms) | First settled | Active / drawn patches | Objects | Raw vertex buffers |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Orbit | main `455cac4` | 16.67 / 16.67 / 16.71 / 16.78 | 664 ms | 96 / 64 | n/a | 11.4 MiB |
+| Orbit | P1 | 16.67 / 16.67 / 16.79 / 16.94 | 765 ms | 96 / 64 | 0 | 11.4 MiB |
+| Default surface | main `455cac4` | 16.73 / 16.67 / 16.71 / 17.06 | 4.75 s | 828 / 256 | n/a | 107.3 MiB |
+| Default surface | P1 | 16.70 / 16.67 / 16.74 / 17.50 | 5.31 s | 828 / 256 | 674 | 106.4 MiB |
+
+P1 samples across the remaining required workloads:
 
 | Scenario | Settled frames | Mean / median / p95 / p99 (ms) | First settled / edit-to-present | Active / drawn patches | Environmental objects | Raw vertex buffers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Orbit | 120 | 16.67 / 16.67 / 16.69 / 16.74 | 937 ms | 96 / 64 | 0 | 11.4 MiB |
-| Default surface | 120 | 16.67 / 16.67 / 16.74 / 17.05 | 3.86 s | 828 / 256 | 614 | 106.4 MiB |
-| Forest landing | 120 | 16.67 / 16.67 / 16.70 / 16.71 | 4.82 s | 1062 / 323 | 1747 | 158.0 MiB |
-| Desert landing | 120 | 16.67 / 16.67 / 16.73 / 16.74 | 4.85 s | 1191 / 366 | 1168 | 130.3 MiB |
-| Ice landing | 60 | 16.67 / 16.67 / 16.71 / 16.74 | 4.68 s | 1047 / 315 | 1379 | 134.3 MiB |
-| Lava landing | 60 | 16.66 / 16.67 / 16.77 / 16.88 | 6.05 s | 1440 / 471 | 3074 | 202.4 MiB |
-| Surface mining edit | 120 | 16.67 / 16.67 / 16.70 / 16.74 | 114 ms | 828 / 212 | 611 | 106.5 MiB |
+| Atmospheric descent | 120 | 16.71 / 16.67 / 16.76 / 16.89 | 17.58 s | 828 / 37 | 674 | 106.4 MiB |
+| Surface traversal (33.5 m) | 240 | 16.70 / 16.67 / 16.81 / 17.42 | 5.16 s | 849 / 251 | 706 | 113.6 MiB |
+| Rapid orbital camera | 240 | 16.67 / 16.67 / 16.80 / 17.21 | 788 ms | 96 / 67 | 0 | 11.4 MiB |
+| Planet switch (2 switches) | 360 | 16.67 / 16.67 / 16.78 / 16.88 | 285 ms | 96 / 64 | 0 | 7.3 MiB |
+| Dense Forest landing | 240 | 16.79 / 16.67 / 16.77 / 24.87 | 7.16 s | 1233 / 361 | 2192 | 169.0 MiB |
+| Surface mining edit | 120 | 16.66 / 16.67 / 16.70 / 16.74 | 231 ms | 828 / 212 | 670 | 106.5 MiB |
 
-The desert, ice and lava runs selected `AridDesert` (weight 0.47), `PolarIce` (0.47) and `Volcanic` (0.63). Landing selection rejects a site when the requested biome has less than 0.10 weight. The forest run drew 486,840 triangles and its last worker mesh batch took 65.7 ms. Desert drew 375,926 triangles with an 81.9 ms last worker batch; ice drew 400,122 triangles with a 31.4 ms batch; lava drew 610,575 triangles with a 15.3 ms batch. Mining drew 268,537 triangles, with a 69.9 ms worker batch and 114 ms to first updated present. Those batch durations measure CPU mesh work, not total CPU-frame or GPU time. Dedicated GPU timestamps are not available in this renderer. These short captures do not measure rapid traversal, sustained streaming, repeated planet switching, or a stable long-run P99. The older baseline commit `875cfc7` predates hydrology, so changes in surface and memory usage cannot be attributed to P1 alone.
+Benchmark modes are available as `--benchmark descent|traversal|rapid-camera|planet-switch` together with `--frames`. Traversal drives the real surface walker and reports its surface displacement. Rapid-camera continuously rotates the orbital view. Planet switching uses the normal terrain binding path and reports each switch. The descent run holds the existing assisted landing control through atmospheric descent. These workloads include live terrain streaming.
 
-`--geomorph-maps <directory>` writes 12 environmental layers covering temperature, solar exposure, major gas fractions, moisture, suitability, vegetation, rock, ice, fertility, material weights, primary biome and biome blend alongside the existing geology maps. These global maps are offline diagnostics. The initial biome library is deliberately compact and its soil, ice and biology values are heuristic proxies. Atmospheric circulation, precipitation transport, vegetation species and seasonal change are not simulated. Dense forest views increase active patch and vertex-buffer memory. The latest full verifier measured 100,000 environmental samples in 177.7 ms with zero allocated bytes after warm-up. The runtime limitations and unmeasured scenarios are listed above.
+The forest P99 was 24.87 ms during streaming; the settled-frame P95 remained 16.77 ms. A second 120-frame forest capture measured a 20.82 ms P99, 349.2 MiB process working set (357.7 MiB peak) and the same 169.0 MiB vertex buffers. The terrain edit took 231 ms to its first updated present and its last worker mesh batch took 168.9 ms. These spikes are visible in the all-interval measurements and are not hidden by the mean. The renderer does not expose GPU timestamp queries, so the table reports CPU frame-loop/presentation intervals and mesh worker batches, not GPU time. On matched 120-frame default-surface runs, process working set was 319.9 MiB for main and 336.9 MiB for P1; raw vertex buffers were 107.3 and 106.4 MiB respectively. Process memory is a single-run working-set sample and includes runtime/driver allocations.
 
-The older matched baseline on `875cfc7` measured 99.0 MiB and 3.23 seconds to first settled present at the default landing, versus 10.5 MiB in orbit. Current results are listed in the table above. The full verifier measured 100,000 environmental samples in 177.7 ms with zero allocated bytes after warm-up.
+`--geomorph-maps <directory>` writes 12 environmental layers covering temperature, solar exposure, major gas fractions, moisture, suitability, vegetation, rock, ice, fertility, material weights, primary biome and biome blend alongside the existing geology maps. These global maps are offline diagnostics. The initial biome library is deliberately compact and its soil, ice and biology values are heuristic proxies. Atmospheric circulation, precipitation transport, vegetation species and seasonal change are not simulated. Dense forest views increase active patch and vertex-buffer memory. The full verifier measured 100,000 environmental samples in 157.8 ms with zero allocated bytes after warm-up. CPU/GPU environmental parity is not applicable: the renderer uploads CPU-sampled vertex colors and only interpolates them in the shader; material classification remains a flat value.
 
-The seed 19 forest capture shows a grassy landing clearing, low-poly trees, distributed rocks, regional outcrops and a lake; the forest landing weight is 0.36. Tree height and the clearing around the selected spawn were tuned after reviewing the rendered frame.
+The seed 19 forest capture shows low-poly trees, sparse grass, distributed rocks, regional outcrops and a lake; the forest landing weight is 0.36. Tree height and the clearing around the selected spawn were tuned after reviewing the rendered frame.
 
 ![Seed 19 forest landing](evidence/planetary-environment-seed19-forest.png)
 
-The matched orbital view preserves visible ocean, land, and ice regions while keeping the existing low-poly terrain style.
+The matched orbital view keeps visible ocean, land, and ice regions while removing the prior alternating checker facets from base terrain color.
 
-![Seed 19 orbital view](evidence/planetary-environment-seed19-orbit.png)
+![Seed 19 orbital view](evidence/planetary-environment-seed19-p1-orbit.png)

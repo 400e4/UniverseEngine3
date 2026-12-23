@@ -105,7 +105,7 @@ public static class PlanetEnvironment
         var atmosphere = planet.Profile.Air;
         double referenceTemperature = planet.Profile.Air.ReferenceTemperature;
         double terrainTemperature = terrain?.Temperature ?? referenceTemperature;
-        double regionalClimate = Noise.Value(up * 2.35, planet.Seed + 0x510e527f);
+        double regionalClimate = Noise.Value(up * 1.55, planet.Seed + 0x510e527f);
         double pressure = atmosphere.ReferencePressure;
         double oxygen = 0, carbonDioxide = 0, methane = 0, waterVapour = 0;
         foreach (var gas in atmosphere.Gases)

@@ -379,14 +379,12 @@ public sealed class Planet
     {
         if (!Profile.Solid) return new(.78f);
 
-        // Broad seeded regions remain coherent from orbit to the ground; finer variation and
-        // elevation still separate adjacent facets without changing the underlying geometry.
+        // Color follows the environmental palette and elevation; independent color noise makes
+        // regional fields look like arbitrary patches at orbital LOD.
         var environment = PlanetEnvironment.Sample(this, up);
         double temperature = environment.TemperatureKelvin;
         double moisture = environment.Moisture;
-        double region = Noise.Value(up * 3.5, Seed + 52);
-        double detail = Noise.Value(up * 5, Seed + 51);
-        double tone = .48 + .38 * region + .025 * detail + altitude / Math.Max(1, Relief) * .07;
+        double tone = .5 + altitude / Math.Max(1, Relief) * .07;
         if (!EnvironmentalColorsEnabled)
         {
             var legacyColor = Vector3.Lerp(Profile.Low, Profile.High, (float)Math.Clamp(tone, 0, 1));

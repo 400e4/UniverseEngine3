@@ -74,20 +74,23 @@ internal static partial class Verify
             classOverride:PlanetClass.Airless), Double3.XAxis);
         Require(airlessEnvironment.BiologicalSuitability == 0 && airlessEnvironment.ForestWeight == 0 &&
             airlessEnvironment.PlainsWeight == 0, "airless worlds exclude biological biomes");
+        foreach (ulong environmentalSeed in new[] { 0UL, 19UL, 73UL, 12345UL })
         foreach (var type in Enum.GetValues<PlanetClass>())
         {
-            var sample = PlanetEnvironment.Sample(Create(19, 6_371_000, type), Double3.XAxis);
+            var environmentPlanet = Create(environmentalSeed, 6_371_000, type);
+            var sample = PlanetEnvironment.Sample(environmentPlanet, Double3.XAxis);
+            var repeatedSample = PlanetEnvironment.Sample(environmentPlanet, Double3.XAxis);
             double total = sample.BarrenWeight + sample.PlainsWeight + sample.ForestWeight + sample.DryGrasslandsWeight +
                 sample.AridDesertWeight + sample.RockyHighlandsWeight + sample.AlpineTerrainWeight +
                 sample.FrozenPlainsWeight + sample.PolarIceWeight + sample.VolcanicWeight + sample.AlienWeight;
-            Require(double.IsFinite(sample.TemperatureKelvin) && sample.Moisture is >= 0 and <= 1 &&
+            Require(sample == repeatedSample && double.IsFinite(sample.TemperatureKelvin) && sample.Moisture is >= 0 and <= 1 &&
                 sample.PressurePascals >= 0 && sample.OxygenFraction is >= 0 and <= 1 &&
                 sample.CarbonDioxideFraction is >= 0 and <= 1 && sample.MethaneFraction is >= 0 and <= 1 &&
                 sample.WaterVapourFraction is >= 0 and <= 1 && sample.SurfaceRoughness is >= 0 and <= 1 &&
                 sample.BiologicalSuitability is >= 0 and <= 1 && sample.SoilFertility is >= 0 and <= 1 &&
                 sample.IceCoveragePotential is >= 0 and <= 1 && sample.RockSuitability is >= 0 and <= 1 &&
                 sample.VegetationSuitability is >= 0 and <= 1 && Math.Abs(total - 1) < 1e-12,
-                $"{type} environmental values and normalized biome weights");
+                $"seed {environmentalSeed} {type} environmental values, determinism and normalized biome weights");
             if (type is PlanetClass.GasGiant or PlanetClass.IceGiant or PlanetClass.SubNeptune or
                 PlanetClass.HotJupiter or PlanetClass.Airless)
                 Require(sample.BiologicalSuitability == 0, $"{type} excludes ordinary surface biology");
