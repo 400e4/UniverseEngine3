@@ -184,3 +184,6 @@ public readonly record struct GeomorphologySample(double BaseElevation, double E
     double Slope, double Curvature, GeologicalProvinceFamily ProvinceFamily,
     double MesoRelief, double MicroRelief, double FluvialRelief);
 
+internal readonly record struct EnvironmentalTerrain(double Elevation, double Uplift, double Sediment,
+    double Temperature, SurfaceLiquid Liquid, double Roughness);
+

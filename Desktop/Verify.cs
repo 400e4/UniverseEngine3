@@ -11,6 +11,129 @@ internal static partial class Verify
         Require(Planet.Create(new(18,2),12345).Class == PlanetClass.Rocky, "default seed remains rocky");
         Require(Planet.Create(new(18,2),73).Class == PlanetClass.Ocean, "seed 73 generates an ocean");
         Require(Planet.Create(new(18,2),73,classOverride: PlanetClass.Ice).Class == PlanetClass.Ice, "explicit profile override");
+        var environmentalWorld = Planet.Create(new(18,19),19, radius:6_371_000, gravity:9.81, classOverride:PlanetClass.Terran);
+        var environmental = PlanetEnvironment.Sample(environmentalWorld, Double3.XAxis);
+        var environmentalRepeat = PlanetEnvironment.Sample(environmentalWorld, Double3.XAxis);
+        Require(environmental == environmentalRepeat, "environment samples repeat deterministically");
+        var volcanicEnvironment = PlanetEnvironment.Sample(Create(19, 6_371_000, PlanetClass.Lava), Double3.XAxis);
+        Require(environmental.OxygenFraction > .1 && environmental.PressurePascals > 8_000 &&
+            volcanicEnvironment.CarbonDioxideFraction > .5 && volcanicEnvironment.VolcanicWeight > .5,
+            "atmospheric composition and geological activity constrain terrestrial and volcanic conditions");
+        double biomeTotal = environmental.BarrenWeight + environmental.PlainsWeight + environmental.ForestWeight +
+            environmental.DryGrasslandsWeight + environmental.AridDesertWeight + environmental.RockyHighlandsWeight +
+            environmental.AlpineTerrainWeight + environmental.FrozenPlainsWeight + environmental.PolarIceWeight +
+            environmental.VolcanicWeight + environmental.AlienWeight;
+        Require(Math.Abs(biomeTotal - 1) < 1e-12 && environmental.BiologicalSuitability is >= 0 and <= 1 &&
+            environmental.VegetationSuitability is >= 0 and <= 1 && environmental.RockSuitability is >= 0 and <= 1 &&
+            environmental.SolarExposure is >= 0 and <= 1 && environmental.GeologicalActivity is >= 0 and <= 1 &&
+            environmental.SoilFertility is >= 0 and <= 1 && environmental.IceCoveragePotential is >= 0 and <= 1 &&
+            Math.Abs(environmental.SurfaceMaterialWeights.X + environmental.SurfaceMaterialWeights.Y +
+                environmental.SurfaceMaterialWeights.Z - 1) < 1e-5,
+            "biome weights normalize and environmental suitability stays bounded");
+        var adjacentEnvironment = PlanetEnvironment.Sample(environmentalWorld, new Double3(1, .001, 0).Unit);
+        Require(Math.Abs(adjacentEnvironment.Moisture - environmental.Moisture) < .03 &&
+            Math.Abs(adjacentEnvironment.ForestWeight - environmental.ForestWeight) < .08,
+            "nearby environmental samples transition smoothly");
+        var seamLeft = PlanetEnvironment.Sample(environmentalWorld, new Double3(1, .2, 1 - 1e-7).Unit);
+        var seamRight = PlanetEnvironment.Sample(environmentalWorld, new Double3(1 - 1e-7, .2, 1).Unit);
+        Require(Math.Abs(seamLeft.Moisture - seamRight.Moisture) < .03 &&
+            Math.Abs(seamLeft.BiologicalSuitability - seamRight.BiologicalSuitability) < .05,
+            "environment continuity across a cube-sphere face boundary");
+        var lodProbe = new Double3(1, .31, -.42).Unit;
+        var lodSample = PlanetEnvironment.Sample(environmentalWorld, lodProbe);
+        foreach (int level in new[] { 3, 5, 7 })
+        {
+            var patch = Patch.AtDirection(lodProbe, level);
+            _ = PlanetMesh.Build(environmentalWorld, new TileKey(patch, false, 0), []);
+            Require(PlanetEnvironment.Sample(environmentalWorld, lodProbe) == lodSample,
+                $"environment sample is independent of level {level} patch generation");
+        }
+        var orderDirections = new[] { Double3.XAxis, Double3.YAxis, Double3.ZAxis, new Double3(1, 2, 3).Unit };
+        var orderSamples = orderDirections.Select(direction => PlanetEnvironment.Sample(environmentalWorld, direction)).ToArray();
+        foreach (var direction in orderDirections.Reverse()) _ = PlanetEnvironment.Sample(environmentalWorld, direction);
+        Require(orderDirections.Select(direction => PlanetEnvironment.Sample(environmentalWorld, direction))
+                .SequenceEqual(orderSamples), "environment samples do not depend on sampling order");
+
+        var iceProfile = PlanetProfile.For(PlanetClass.Ice) with
+            { Air = Atmosphere.Generate(PlanetClass.Ice, 99, null) };
+        var coldIce = new Planet(new(19, 8), 99, 6_371_000, iceProfile, 9.81, PlanetClass.Ice,
+            new GeologyInputs(4, .12, 3000, 175, 86400, false, 0));
+        var warmIce = new Planet(new(19, 8), 99, 6_371_000, iceProfile, 9.81, PlanetClass.Ice,
+            new GeologyInputs(4, .12, 3000, 360, 86400, false, 0));
+        Require(PlanetEnvironment.Sample(coldIce, Double3.XAxis).FrozenWeight >
+            PlanetEnvironment.Sample(warmIce, Double3.XAxis).FrozenWeight,
+            "frozen biome suitability responds to local temperature");
+        var lockedInputs = new GeologyInputs(4, .035, 5000, 288, 86400, true, 0);
+        var lockedWorld = new Planet(new(19, 9), 19, 6_371_000,
+            PlanetProfile.For(PlanetClass.Terran) with { Air = Atmosphere.Generate(PlanetClass.Terran, 19, null) },
+            9.81, PlanetClass.Terran, lockedInputs);
+        double lockedTemperatureRange = Math.Abs(PlanetEnvironment.Sample(lockedWorld, Double3.XAxis).TemperatureKelvin -
+            PlanetEnvironment.Sample(lockedWorld, -Double3.XAxis).TemperatureKelvin);
+        Require(lockedTemperatureRange > 10, "tidal locking creates a meaningful illuminated-dark temperature difference");
+        var airlessEnvironment = PlanetEnvironment.Sample(Planet.Create(new(18,19),19,
+            classOverride:PlanetClass.Airless), Double3.XAxis);
+        Require(airlessEnvironment.BiologicalSuitability == 0 && airlessEnvironment.ForestWeight == 0 &&
+            airlessEnvironment.PlainsWeight == 0, "airless worlds exclude biological biomes");
+        foreach (ulong environmentalSeed in new[] { 0UL, 19UL, 73UL, 12345UL })
+        foreach (var type in Enum.GetValues<PlanetClass>())
+        {
+            var environmentPlanet = Create(environmentalSeed, 6_371_000, type);
+            var sample = PlanetEnvironment.Sample(environmentPlanet, Double3.XAxis);
+            var repeatedSample = PlanetEnvironment.Sample(environmentPlanet, Double3.XAxis);
+            double total = sample.BarrenWeight + sample.PlainsWeight + sample.ForestWeight + sample.DryGrasslandsWeight +
+                sample.AridDesertWeight + sample.RockyHighlandsWeight + sample.AlpineTerrainWeight +
+                sample.FrozenPlainsWeight + sample.PolarIceWeight + sample.VolcanicWeight + sample.AlienWeight;
+            Require(sample == repeatedSample && double.IsFinite(sample.TemperatureKelvin) && sample.Moisture is >= 0 and <= 1 &&
+                sample.PressurePascals >= 0 && sample.OxygenFraction is >= 0 and <= 1 &&
+                sample.CarbonDioxideFraction is >= 0 and <= 1 && sample.MethaneFraction is >= 0 and <= 1 &&
+                sample.WaterVapourFraction is >= 0 and <= 1 && sample.SurfaceRoughness is >= 0 and <= 1 &&
+                sample.BiologicalSuitability is >= 0 and <= 1 && sample.SoilFertility is >= 0 and <= 1 &&
+                sample.IceCoveragePotential is >= 0 and <= 1 && sample.RockSuitability is >= 0 and <= 1 &&
+                sample.VegetationSuitability is >= 0 and <= 1 && Math.Abs(total - 1) < 1e-12,
+                $"seed {environmentalSeed} {type} environmental values, determinism and normalized biome weights");
+            if (type is PlanetClass.GasGiant or PlanetClass.IceGiant or PlanetClass.SubNeptune or
+                PlanetClass.HotJupiter or PlanetClass.Airless)
+                Require(sample.BiologicalSuitability == 0, $"{type} excludes ordinary surface biology");
+        }
+        var forestSite = environmentalWorld.FindLandingDirection(BiomeId.Forest);
+        var repeatedForestSite = environmentalWorld.FindLandingDirection(BiomeId.Forest);
+        var forestSample = PlanetEnvironment.Sample(environmentalWorld, forestSite);
+        double forestSlope = environmentalWorld.InspectGeomorphology(forestSite)?.Slope ?? 0;
+        double forestClearance = environmentalWorld.Radius + environmentalWorld.Height(forestSite) -
+            (environmentalWorld.LiquidAt(forestSite)?.Radius ?? environmentalWorld.Radius - environmentalWorld.Relief);
+        Require(forestSite == repeatedForestSite && forestSample.Weight(BiomeId.Forest) >= .10 &&
+            forestClearance >= 1 && forestSlope <= .8,
+            "biome landing selection is deterministic and safe");
+        var desertWorld = Planet.Create(new(18,19),19,classOverride:PlanetClass.Desert);
+        var desertSite = desertWorld.FindLandingDirection(BiomeId.AridDesert);
+        var desertSample = PlanetEnvironment.Sample(desertWorld, desertSite);
+        Require(desertSample.Weight(BiomeId.AridDesert) >= .10 && desertSample.BiologicalSuitability == 0,
+            "arid desert can form without conventional biological suitability");
+        bool incompatibleBiomeRejected = false;
+        try { _ = Planet.Create(new(18,19),19,classOverride:PlanetClass.Airless).FindLandingDirection(BiomeId.Forest); }
+        catch (InvalidOperationException) { incompatibleBiomeRejected = true; }
+        Require(incompatibleBiomeRejected, "biome landing rejects a site with no contribution from the requested biome");
+        Require(BiomeCatalog.All.Length == 14 && BiomeCatalog.Primary.Length == 11 &&
+            BiomeCatalog.All.ToArray().All(definition => definition.TemperatureWidth > 0 &&
+                definition.MoistureWidth > 0 && definition.TransitionWidth > 0 &&
+                definition.VegetationDensity is >= 0 and <= 1 && definition.RockDensity is >= 0 and <= 1 &&
+                definition.ObjectScaleVariation is >= 0 and <= 1 &&
+                Math.Abs(definition.MaterialWeights.X + definition.MaterialWeights.Y + definition.MaterialWeights.Z - 1) < 1e-5),
+            "biome catalog definitions and ranges are complete");
+        for (int i = 0; i < 4096; i++) _ = PlanetEnvironment.Sample(environmentalWorld, Double3.XAxis);
+        long allocatedBeforeSamples = GC.GetAllocatedBytesForCurrentThread();
+        long sampleStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        double sampleChecksum = 0;
+        for (int i = 0; i < 100_000; i++)
+            sampleChecksum += PlanetEnvironment.Sample(environmentalWorld,
+                new Double3(1, (i % 997) / 997.0, (i % 991) / 991.0).Unit).Moisture;
+        double sampleMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime(sampleStart).TotalMilliseconds;
+        long sampleAllocations = GC.GetAllocatedBytesForCurrentThread() - allocatedBeforeSamples;
+        Console.WriteLine($"Environment sampling: 100k in {sampleMilliseconds:F1} ms, {sampleAllocations:N0} allocated bytes");
+        Require(sampleAllocations <= 64 && double.IsFinite(sampleChecksum),
+            "environment sampling stays allocation-free after runtime warm-up");
+        Console.WriteLine($"Verified seed 19 environmental sample at X: {environmental.PrimaryBiome}, " +
+            $"viability {environmental.BiologicalSuitability:F3}, moisture {environmental.Moisture:F3}");
         var generatedClasses = Enumerable.Range(0,1024).Select(seed => Planet.ClassFromSeed((ulong)seed)).ToHashSet();
         Require(generatedClasses.SetEquals(Enum.GetValues<PlanetClass>()), "every profile can be selected by a seed");
         foreach (var type in Enum.GetValues<PlanetClass>())
@@ -69,6 +192,7 @@ internal static partial class Verify
         }
 
         VerifyGeomorphology();
+        VerifyEnvironmentalObjects();
         VerifyTerrainAuthority();
         VerifyTerrainContinuity();
         VerifyCaveRoof();
@@ -85,6 +209,35 @@ internal static partial class Verify
         VerifyProceduralRegions();
         VerifyStellarSystems();
         Console.WriteLine($"Verified {Enum.GetValues<PlanetClass>().Length} deterministic profiles");
+    }
+
+    private static void VerifyEnvironmentalObjects()
+    {
+        var planet = Planet.Create(new(18, 19), 19, radius: 180, classOverride: PlanetClass.Terran);
+        var patch = Patch.AtDirection(planet.Landing.Unit, 5);
+        var key = new TileKey(patch, false, 0, Props: true, Grass: true);
+        var first = PlanetMesh.Build(planet, key, []);
+        var repeated = PlanetMesh.Build(planet, key, []);
+        int propVertices = first.Vertices.Count(vertex => vertex.Surface.W == 2);
+        Require(propVertices > 0 && first.Vertices.SequenceEqual(repeated.Vertices),
+            "environmental vegetation meshes are deterministic across repeated patch builds");
+        planet.EnvironmentalObjectsEnabled = false;
+        var disabled = PlanetMesh.Build(planet, key, []);
+        Require(disabled.Vertices.All(vertex => vertex.Surface.W != 2),
+            "environmental object toggle disables stones, trees and grass together");
+        planet.EnvironmentalObjectsEnabled = true;
+        var editCenter = patch.Direction(.5, .5) * (planet.Radius + planet.Height(patch.Direction(.5,.5)));
+        TerrainEdit localEdit = new(editCenter, 30, 1);
+        var edited = PlanetMesh.Build(planet, key, [localEdit]);
+        Require(edited.Vertices.Count(vertex => vertex.Surface.W == 2) < propVertices,
+            "local terrain deformation removes affected environmental objects");
+        var farPatch = new Patch(patch.Face, patch.Level, patch.X < 16 ? 31 : 0, patch.Y);
+        var farKey = key with { Patch = farPatch };
+        var farBefore = PlanetMesh.Build(planet, farKey, []);
+        var farAfter = PlanetMesh.Build(planet, farKey, [localEdit]);
+        Require(farBefore.Vertices.SequenceEqual(farAfter.Vertices),
+            "local terrain deformation preserves unrelated environmental objects");
+        Console.WriteLine($"Verified deterministic environmental vegetation mesh ({propVertices:N0} prop vertices) and local edit response");
     }
 
     private static void VerifyWorldStreamingPolicy()

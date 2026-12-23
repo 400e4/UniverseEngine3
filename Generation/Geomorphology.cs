@@ -276,6 +276,17 @@ internal sealed class Geomorphology
         double HeightAt(Double3 offset) => _planet.Height((up + offset * (step / _planet.Radius)).Unit);
     }
 
+    internal EnvironmentalTerrain EnvironmentAt(Double3 up)
+    {
+        var (a, b, c, d, x, y) = Cell(up);
+        double Blend(float one, float two, float three, float four) => Mix(Mix(one, two, x), Mix(three, four, x), y);
+        var nearest = _nodes[y < .5 ? x < .5 ? a : b : x < .5 ? c : d];
+        return new(_planet.Height(up), Blend(_nodes[a].Uplift,_nodes[b].Uplift,_nodes[c].Uplift,_nodes[d].Uplift),
+            Blend(_nodes[a].Sediment,_nodes[b].Sediment,_nodes[c].Sediment,_nodes[d].Sediment),
+            Blend(_nodes[a].Temperature,_nodes[b].Temperature,_nodes[c].Temperature,_nodes[d].Temperature), nearest.Liquid,
+            Blend(_nodes[a].Roughness,_nodes[b].Roughness,_nodes[c].Roughness,_nodes[d].Roughness));
+    }
+
     internal GeologicalProvinceFamily ProvinceFamilyAt(Double3 up)
     {
         var (a, b, c, d, x, y) = Cell(up);

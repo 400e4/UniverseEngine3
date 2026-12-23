@@ -68,10 +68,28 @@ internal static partial class Verify
             .Where(vertex => vertex.Surface.W == 0)
             .Select(vertex => vertex.FacetTint)
             .ToArray();
-        Require(nearFacetTints.Length > 20 && nearFacetTints.Max() - nearFacetTints.Min() > .025f,
-            "near-ground triangles retain stable visible facet shading");
+        Require(nearFacetTints.Length > 20 && nearFacetTints.All(tint => Math.Abs(tint - 1) < 1e-6),
+            "base terrain color does not introduce per-triangle checker tint");
+        Require(Enumerable.Range(0, nearMesh.Vertices.Length / 3)
+            .Where(i => nearMesh.Vertices[i * 3].Surface.W == 0)
+            .Any(i => System.Numerics.Vector3.DistanceSquared(
+                new(nearMesh.Vertices[i * 3].Surface.X, nearMesh.Vertices[i * 3].Surface.Y, nearMesh.Vertices[i * 3].Surface.Z),
+                new(nearMesh.Vertices[i * 3 + 1].Surface.X, nearMesh.Vertices[i * 3 + 1].Surface.Y, nearMesh.Vertices[i * 3 + 1].Surface.Z)) > 1e-8f),
+            "biome terrain colors interpolate between surface vertices instead of forming flat checker facets");
         Require(System.Runtime.InteropServices.Marshal.SizeOf<Vertex>() == 52,
             "terrain vertex fields match the shader's 52-byte input layout");
+        Require(Enum.GetValues<EnvironmentalView>().Length == 11,
+            "inspector provides overlays for all environmental diagnostics");
+        foreach (var view in Enum.GetValues<EnvironmentalView>())
+        {
+            normal.EnvironmentOverlay = view;
+            var diagnosticColor = normal.GroundColor(Double3.XAxis, 0, 0);
+            Require(float.IsFinite(diagnosticColor.X) && float.IsFinite(diagnosticColor.Y) &&
+                float.IsFinite(diagnosticColor.Z) && diagnosticColor.X is >= 0 and <= 1 &&
+                diagnosticColor.Y is >= 0 and <= 1 && diagnosticColor.Z is >= 0 and <= 1,
+                $"{view} environmental visualization returns valid surface colors");
+        }
+        normal.EnvironmentOverlay = EnvironmentalView.Default;
         Require(Enumerable.Range(0, nearMesh.Vertices.Length / 3).All(i =>
             nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 1].FacetTint &&
             nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 2].FacetTint),

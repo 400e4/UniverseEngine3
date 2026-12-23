@@ -3,10 +3,11 @@
 //ATMOSPHERE
 layout(location=0) in vec3 relative;
 layout(location=1) in vec3 facet;
-layout(location=2) flat in vec4 material;
+layout(location=2) in vec3 surfaceColor;
 layout(location=3) in float liquidDepth;
 layout(location=4) flat in float facetTint;
 layout(location=5) in float shoreDistance;
+layout(location=6) flat in float materialType;
 layout(location=0) out vec4 outputColor;
 
 float shoreHash(vec3 p) {
@@ -33,7 +34,8 @@ void main() {
     vec3 view = normalize(-relative);
     float distance = length(relative);
     float waterDetail = 1.0-smoothstep(.35,1.6,length(fwidth(relative*.51)));
-    float polar = dot(radial,n);
+    vec3 lightingNormal = materialType == 0.0 ? radial : n;
+    float polar = dot(radial,lightingNormal);
     float outdoor = clamp(.43 + .57*polar,.05,1);
     float headlamp = pow(max(0,dot(-view,frame.forward.xyz)),9) * exp(-distance*.09) * max(0,dot(n,view));
     vec3 lamp = vec3(.31,.38,.48)*headlamp;
@@ -41,13 +43,13 @@ void main() {
     vec3 skyLight = diffuseIllumination(point);
     float radius = length(point);
     float overcast = overcastTransmission(radius,frame.lowCloud)*overcastTransmission(radius,frame.highCloud);
-    vec3 direct = sunLight*(overcast*max(0,dot(n,sun))/pi);
+    vec3 direct = sunLight*(overcast*max(0,dot(lightingNormal,sun))/pi);
     vec3 diffuse = skyLight*outdoor;
     float depth = max(liquidDepth,0.0);
-    vec3 albedo = pow(material.rgb,vec3(2.2));
-    bool localLiquid = material.a >= 6.0;
-    float liquidKind = localLiquid ? material.a - 3.0 : material.a;
-    if ((material.a == 1.0 || material.a >= 3.0) && material.a != 8.0) {
+    vec3 albedo = pow(surfaceColor,vec3(2.2));
+    bool localLiquid = materialType >= 6.0;
+    float liquidKind = localLiquid ? materialType - 3.0 : materialType;
+    if ((materialType == 1.0 || materialType >= 3.0) && materialType != 8.0) {
         float deepWater = smoothstep(liquidKind == 3.0 ? .4 : 1.0,
             liquidKind == 3.0 ? 8.0 : 32.0,depth);
         vec3 shallowColor = liquidKind == 4.0 ? vec3(.34,.55,.57) :
@@ -62,7 +64,7 @@ void main() {
     vec3 color = albedo*(direct+diffuse+lamp);
     if (frame.celestial.x > 0.0)
         color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));
-    if (material.a == 1.0 || material.a >= 3.0) {
+    if (materialType == 1.0 || materialType >= 3.0) {
         float facing = dot(n,view);
         bool underwater = frame.liquid.w > 0;
         if ((!underwater && facing < 0) || (underwater && (facing > 0 || dot(-view,frame.eyeRadial.xyz) < 0)))
@@ -90,7 +92,7 @@ void main() {
         float noise = shoreNoise(waterPoint*.45 + vec3(.10,-.07,.08)*frame.planetary.w);
         float shoreWidth = mix(.25,1.3,noise);
         float shoreline = (1.0-smoothstep(shoreWidth*.35,shoreWidth,max(0.0,shoreDistance))) * smoothstep(.35,.6,noise);
-        float foamStrength = material.a == 4.0 ? .24 : material.a == 5.0 ? .78 : .72;
+        float foamStrength = materialType == 4.0 ? .24 : materialType == 5.0 ? .78 : .72;
         if (!localLiquid) color = mix(color,vec3(.82,.94,.92),shoreline*foamStrength);
     }
     if (frame.liquid.w <= 0.0) {
