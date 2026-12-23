@@ -129,7 +129,7 @@ try
             var environment = PlanetEnvironment.Sample(body, direction);
             var landingMorphology = body.InspectGeomorphology(direction);
             Console.WriteLine(FormattableString.Invariant(
-                $"Selected {landingBiome} landing · primary {environment.PrimaryBiome} · weight {environment.Weight(landingBiome):F2} · moisture {environment.Moisture:F2} · slope {landingMorphology?.Slope ?? environment.Slope:F3} · elevation {body.Height(direction):F1} m"));
+                $"Selected {landingBiome} landing · primary {environment.PrimaryBiome} · weight {environment.Weight(landingBiome):F2} · moisture {environment.Moisture:F2} · local slope {body.SurfaceSlopeAt(direction):F3} (regional {landingMorphology?.Slope ?? environment.Slope:F3}) · elevation {body.Height(direction):F1} m"));
         }
         if (options.RockPreview)
         {

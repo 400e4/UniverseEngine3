@@ -51,6 +51,9 @@ generated datum.
   lava worlds amplify volcanic relief. These remain deterministic analytic fields.
 - Added a terrain v10 selector and kept v9 and v8 separately selectable. P2 features
   are gated to v10 so older saved terrain keeps its previous generated elevations.
+- Biome landing search evaluates generated terrain slope at a 96 m stencil rather
+  than relying on only the regional geomorphology slope sample. The inspector command
+  reports both local and regional slope values for the selected site.
 - Added verifier coverage for v10 vs v9 terrain change, stable v9 samples, and
   within-class seed diversity across Terran, desert, airless, ice, lava, and ocean.
 

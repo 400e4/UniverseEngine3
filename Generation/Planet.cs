@@ -228,7 +228,7 @@ public sealed class Planet
             var environment = PlanetEnvironment.Sample(this, up);
             double biomeWeight = environment.Weight(biome);
             if (biomeWeight < .10) continue;
-            double slope = InspectGeomorphology(up)?.Slope ?? environment.Slope;
+            double slope = SurfaceSlopeAt(up, 96);
             if (slope > .8) continue;
             double targetClearance = Math.Clamp(Relief * .16, 1.5, 55);
             double safety = 1 - Math.Clamp(Math.Abs(clearance - targetClearance) / Math.Max(1, Relief), 0, 1);
@@ -239,6 +239,21 @@ public sealed class Planet
         }
         if (bestScore < .10) throw new InvalidOperationException($"No safe surface site has meaningful {biome} suitability.");
         return best;
+    }
+
+    public double SurfaceSlopeAt(Double3 direction, double stepMetres = 96)
+    {
+        if (!double.IsFinite(stepMetres) || stepMetres <= 0)
+            throw new ArgumentOutOfRangeException(nameof(stepMetres));
+        var up = direction.Unit;
+        var tangent = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+        var across = Double3.Cross(up, tangent).Unit;
+        double scale = stepMetres / Radius;
+        double alongSlope = (Height((up + tangent * scale).Unit) -
+            Height((up - tangent * scale).Unit)) / (2 * stepMetres);
+        double acrossSlope = (Height((up + across * scale).Unit) -
+            Height((up - across * scale).Unit)) / (2 * stepMetres);
+        return Math.Sqrt(alongSlope * alongSlope + acrossSlope * acrossSlope);
     }
 
     public PlanetLiquid? LiquidAt(Double3 up) => LiquidRadius is double sea
