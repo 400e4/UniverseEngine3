@@ -40,11 +40,19 @@ internal sealed class FrameMeasurement
         Console.WriteLine(FormattableString.Invariant(
             $"{renderer.TransitionCellCount:N0} stitched edge segments · last worker batch {renderer.MeshBuildMilliseconds:F1} ms"));
         Console.WriteLine(FormattableString.Invariant($"Cloud geometry: {renderer.CloudInstanceCount:N0} instances, {renderer.CloudTriangleCount:N0} triangles, {renderer.JoinedCloudBankCount:N0} joined pairs"));
+        Console.WriteLine(FormattableString.Invariant(
+            $"{renderer.EnvironmentalObjectCount:N0} environmental objects in active patch meshes"));
         if (_intervals.Count == 0) return;
 
         _intervals.Sort();
         double mean = _intervals.Average();
+        double median = _intervals.Count % 2 == 0
+            ? (_intervals[_intervals.Count / 2 - 1] + _intervals[_intervals.Count / 2]) / 2
+            : _intervals[_intervals.Count / 2];
         double p95 = _intervals[(int)Math.Ceiling(_intervals.Count*.95)-1];
+        double p99 = _intervals[(int)Math.Ceiling(_intervals.Count*.99)-1];
+        Console.WriteLine(FormattableString.Invariant(
+            $"Present interval median {median:F2} ms - p99 {p99:F2} ms"));
         Console.WriteLine(FormattableString.Invariant(
             $"Present interval mean {mean:F2} ms · p95 {p95:F2} ms · {1000/mean:F1} FPS ({_intervals.Count} intervals)"));
     }

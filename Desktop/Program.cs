@@ -33,6 +33,7 @@ try
         Console.WriteLine("--geomorph-maps <directory> (headless diagnostic layers)");
         Console.WriteLine("--verify-terrain");
         Console.WriteLine("--terrain-slice <file.json> (headless field, LOD and liquid inspection)");
+        Console.WriteLine("--landing-biome <BiomeId> selects a deterministic safe surface site; options: " + string.Join(", ", Enum.GetNames<BiomeId>()));
         Console.WriteLine("--no-session (skip world save and restore for this run)");
         Console.WriteLine("--rock-preview (start near a generated outcrop without loading or saving a session)");
         SystemCommands.PrintHelp();
@@ -82,6 +83,12 @@ try
             GraphicsBackend.Vulkan);
         Console.WriteLine($"{device.BackendType} · {device.DeviceName} · {body.Class} · seed {body.Seed} · radius {body.Radius:N0} m");
         Console.WriteLine($"Atmosphere: {profile.Air.ReferencePressure:G5} Pa · Sun elevation {options.SunElevation:G4}° at landing");
+        if (body.Profile.Solid)
+        {
+            var environment = PlanetEnvironment.Sample(body, body.Landing.Unit);
+            var direction = body.Landing.Unit;
+            Console.WriteLine($"Landing environment: {environment.PrimaryBiome} · suitability {environment.BiologicalSuitability:F2} · moisture {environment.Moisture:F2} · direction ({direction.X:F3},{direction.Y:F3},{direction.Z:F3})");
+        }
         using var gui = new ImGuiRenderer(device,device.MainSwapchain.Framebuffer.OutputDescription,window.Width,window.Height);
         PlanetBrowser.Style(gui);
         Action<CommandList> overlay = commands => gui.Render(device,commands);
@@ -104,6 +111,16 @@ try
             }
         };
         var walker = new Walker(terrain);
+        if (options.LandingBiome is { } landingBiome)
+        {
+            var direction = body.FindLandingDirection(landingBiome);
+            body.EnvironmentalLandingDirection = direction;
+            var point = body.Surface(direction);
+            var heading = (body.Heading - direction * Double3.Dot(body.Heading, direction)).Unit;
+            walker = new Walker(terrain, point, heading);
+            var environment = PlanetEnvironment.Sample(body, direction);
+            Console.WriteLine($"Selected {landingBiome} landing · primary {environment.PrimaryBiome} · weight {environment.Weight(landingBiome):F2} · moisture {environment.Moisture:F2}");
+        }
         if (options.RockPreview)
         {
             if (!profile.Solid || body.TerrainVersion < Planet.RockTerrainVersion)
@@ -636,7 +653,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     ulong GalaxySeed = 0, uint? BodyId = null, bool SystemPreview = false, bool Flight = false,
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null,
-    string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false)
+    string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false,
+    BiomeId? LandingBiome = null)
 {
     public static Options Parse(string[] args)
     {
@@ -695,6 +713,12 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                 case "--orbit": options = options with { Orbit = true }; break;
                 case "--geomorph-maps": options = options with { GeomorphologyMaps = Value() }; break;
                 case "--terrain-slice": options = options with { TerrainSlice = Value() }; break;
+                case "--landing-biome":
+                    string biome = Value();
+                    if (!Enum.TryParse<BiomeId>(biome, true, out var landingBiome) || !Enum.IsDefined(landingBiome))
+                        throw new ArgumentException($"Unknown landing biome '{biome}'.");
+                    options = options with { LandingBiome = landingBiome };
+                    break;
                 case "--terrain-v4": options = options with { TerrainVersion = Planet.LegacyTerrainVersion }; break;
                 case "--terrain-v5": options = options with { TerrainVersion = Planet.RegionalTerrainVersion }; break;
                 case "--terrain-v6": options = options with { TerrainVersion = Planet.InlandTerrainVersion }; break;
