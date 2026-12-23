@@ -78,8 +78,7 @@ public static class TerrainField
     {
         var up = point.Unit;
         double height = point.Length;
-        if (planet.LiquidAt(up) is not { } liquid || height >= liquid.Radius ||
-            height < planet.Radius + planet.Height(up)) return null;
+        if (planet.LiquidAt(up) is not { } liquid || height >= liquid.Radius) return null;
         return liquid;
     }
 

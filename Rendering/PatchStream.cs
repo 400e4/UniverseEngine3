@@ -39,7 +39,7 @@ internal static class PatchStream
         return PlanetVisibility.AboveHorizon(direction * centerRadius - eye, extent, eye.Length, -eye.Unit, inner);
     }
 
-    public static (TileKey Key, TerrainEdit[] Edits)[] Select(TerrainState terrain, PlanetCamera camera,
+    public static (TileKey Key, TerrainEdit[] Edits, TerrainEdit[] LiquidEdits)[] Select(TerrainState terrain, PlanetCamera camera,
         int maximumCameraLevel = int.MaxValue)
     {
         var body = terrain.Planet;
@@ -105,7 +105,7 @@ internal static class PatchStream
         }
 
         int deepest = leaves.Keys.Max(patch => patch.Level);
-        var result = new (TileKey Key, TerrainEdit[] Edits)[leaves.Count];
+        var result = new (TileKey Key, TerrainEdit[] Edits, TerrainEdit[] LiquidEdits)[leaves.Count];
         int index = 0;
         foreach (var (key, localEdits) in leaves.Values)
         {
@@ -135,7 +135,7 @@ internal static class PatchStream
                 EdgeStitches = new(left, right, bottom, top),
                 SurfaceEdges = new(shellLeft, shellRight, shellBottom, shellTop),
                 SurfaceCorners = shellCorners
-            }, renderEdits);
+            }, renderEdits, localEdits);
 
             void Edge(Double3 direction, ushort mask, ref ushort stitches, ref ushort shell)
             {
@@ -190,7 +190,7 @@ internal static class PatchStream
                 priority < SurfacePropDetailDistance + width * .72;
             bool grass = props && body.Class is (PlanetClass.Terran or PlanetClass.Ocean) &&
                 width <= maximumGrassPatchWidth && priority < SurfaceGrassDetailDistance + width * .72;
-            int revision = renderEdits.Length == 0 ? 0 : renderEdits.Max(edit => edit.Revision);
+            int revision = localEdits.Length == 0 ? 0 : localEdits.Max(edit => edit.Revision);
             leaves.Add(patch, (new(patch, volume, revision, Props: props, Grass: grass), localEdits));
         }
     }

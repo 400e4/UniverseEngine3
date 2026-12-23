@@ -6,7 +6,22 @@ layout(location=1) in vec3 facet;
 layout(location=2) flat in vec4 material;
 layout(location=3) in float liquidDepth;
 layout(location=4) flat in float facetTint;
+layout(location=5) in float shoreDistance;
 layout(location=0) out vec4 outputColor;
+
+float shoreHash(vec3 p) {
+    return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);
+}
+
+float shoreNoise(vec3 p) {
+    vec3 cell = floor(p), f = fract(p);
+    f = f*f*(3.0-2.0*f);
+    float a = mix(shoreHash(cell), shoreHash(cell+vec3(1,0,0)), f.x);
+    float b = mix(shoreHash(cell+vec3(0,1,0)), shoreHash(cell+vec3(1,1,0)), f.x);
+    float c = mix(shoreHash(cell+vec3(0,0,1)), shoreHash(cell+vec3(1,0,1)), f.x);
+    float d = mix(shoreHash(cell+vec3(0,1,1)), shoreHash(cell+vec3(1,1,1)), f.x);
+    return mix(mix(a,b,f.y),mix(c,d,f.y),f.z);
+}
 
 void main() {
     if (frame.celestial.y < 1.0 && detailThreshold(gl_FragCoord.xy) >= frame.celestial.y) discard;
@@ -53,6 +68,9 @@ void main() {
         if ((!underwater && facing < 0) || (underwater && (facing > 0 || dot(-view,frame.eyeRadial.xyz) < 0)))
             discard;
         vec3 waterPoint = point/frame.planetary.x;
+        vec3 cell = floor(waterPoint * 1.4);
+        float facetWave = shoreNoise(cell*.42 + vec3(.08,-.06,.07)*frame.planetary.w);
+        color *= mix(.68,1.28,facetWave);
         float broadWaveDetail = 1.0-smoothstep(.04,.3,length(fwidth(waterPoint*.004)));
         vec3 swell = vec3(
             sin(dot(waterPoint,vec3(.004,.002,.003))+frame.planetary.w*.24),
@@ -69,7 +87,9 @@ void main() {
             vec3 reflectedLight = reflectedSky(point,reflection,sunLight,skyLight) + sunLight*(shine*.35*overcast);
             color = mix(color,reflectedLight,fresnel);
         }
-        float shoreline = 1.0-smoothstep(.025,.35,depth);
+        float noise = shoreNoise(waterPoint*.45 + vec3(.10,-.07,.08)*frame.planetary.w);
+        float shoreWidth = mix(.25,1.3,noise);
+        float shoreline = (1.0-smoothstep(shoreWidth*.35,shoreWidth,max(0.0,shoreDistance))) * smoothstep(.35,.6,noise);
         float foamStrength = material.a == 4.0 ? .24 : material.a == 5.0 ? .78 : .72;
         if (!localLiquid) color = mix(color,vec3(.82,.94,.92),shoreline*foamStrength);
     }

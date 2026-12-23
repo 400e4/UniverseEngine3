@@ -16,7 +16,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
     private const int InitialTileCapacity = 4096;
     private const int TileUploadsPerFrame = 8;
     private const int TileBuildBatchSize = 8;
-    private const uint VertexStride = 48;
+    private const uint VertexStride = 52;
     private const int MaxCelestialDiscs = 96;
     private readonly GraphicsDevice _device;
     private TerrainState _terrain;
@@ -44,7 +44,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
     private readonly Dictionary<TileKey,GpuMesh> _meshes = [];
     private TileKey[] _visible = [];
     private TileKey[] _wanted = [];
-    private (TileKey Key, TerrainEdit[] Edits)[] _wantedInputs = [];
+    private (TileKey Key, TerrainEdit[] Edits, TerrainEdit[] LiquidEdits)[] _wantedInputs = [];
     private Task<(TileKey Key, PlanetMesh Mesh)[]>? _building;
     private CancellationTokenSource? _buildCancellation;
     private (TileKey Key, PlanetMesh Mesh)[]? _ready;
@@ -161,7 +161,8 @@ public sealed class VulkanPlanetRenderer : IDisposable
             new VertexElementDescription("normal", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3),
             new VertexElementDescription("surface", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4),
             new VertexElementDescription("liquidDepth", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1),
-            new VertexElementDescription("facetTint", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1));
+            new VertexElementDescription("facetTint", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1),
+            new VertexElementDescription("shoreDistance", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1));
         _terrainPipeline = Pipeline("Terrain", [layout], [_frameLayout,_offsetLayout], true);
         _skyPipeline = Pipeline("Sky", [], [_frameLayout,_celestialLayout], false);
         var cloudLayout = new VertexLayoutDescription(
@@ -340,7 +341,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
                     CancellationToken = cancellation,
                     MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount-1,1,4)
                 },
-                i => results[i] = (missing[i].Key,PlanetMesh.Build(planet,missing[i].Key,missing[i].Edits)));
+                i => results[i] = (missing[i].Key,PlanetMesh.Build(planet,missing[i].Key,missing[i].Edits,missing[i].LiquidEdits)));
             return results;
         }, cancellation);
     }

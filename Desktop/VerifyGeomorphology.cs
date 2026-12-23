@@ -70,8 +70,8 @@ internal static partial class Verify
             .ToArray();
         Require(nearFacetTints.Length > 20 && nearFacetTints.Max() - nearFacetTints.Min() > .025f,
             "near-ground triangles retain stable visible facet shading");
-        Require(System.Runtime.InteropServices.Marshal.SizeOf<Vertex>() == 48,
-            "terrain vertex fields match the shader's 48-byte input layout");
+        Require(System.Runtime.InteropServices.Marshal.SizeOf<Vertex>() == 52,
+            "terrain vertex fields match the shader's 52-byte input layout");
         Require(Enumerable.Range(0, nearMesh.Vertices.Length / 3).All(i =>
             nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 1].FacetTint &&
             nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 2].FacetTint),

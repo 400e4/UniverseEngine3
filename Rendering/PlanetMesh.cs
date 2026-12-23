@@ -49,7 +49,7 @@ internal readonly record struct PatchEdgeStitches(ushort Left, ushort Right, ush
 internal readonly record struct TileKey(Patch Patch, bool Volume, int Revision,
     PatchEdgeStitches EdgeStitches = default, PatchEdgeStitches SurfaceEdges = default, byte SurfaceCorners = 0,
     bool Props = false, bool Grass = false);
-internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0, float FacetTint = 1);
+internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0, float FacetTint = 1, float ShoreDistance = 100);
 internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 {
     internal const int Grid = 16;
@@ -63,12 +63,15 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
          -SkinSampleOffset,0,SkinSampleOffset,1,2,4];
     private readonly record struct Sample(Double3 P, double Field, double Depth);
     
-    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits)
+    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits, TerrainEdit[]? liquidEdits = null)
     {
+        liquidEdits ??= edits;
         var patch = key.Patch;
         var origin = patch.Origin(planet);
         var vertices = new List<Vertex>();
         var cutNormals = edits.Length == 0 ? null : new Dictionary<Double3, Vector3>();
+        var liquidDepths = new Dictionary<Double3, double>();
+        var shoreDistances = new Dictionary<Double3, float>();
         const int stride = Grid + 1;
         const int columns = stride * stride;
         var ups = new Double3[columns];
@@ -284,7 +287,8 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
         }
 
-        if (planet.LiquidRadius is double sea && heights.Min() + planet.Radius - (key.Volume ? 36 : 0) <= sea)
+        if (planet.LiquidRadius is double sea && (heights.Min() + planet.Radius - (key.Volume ? 36 : 0) <= sea ||
+            liquidEdits.Any(edit => Math.Abs(edit.BoundsCenter.Length - sea) <= edit.BoundsRadius)))
         {
             var water = ups.Select((up, i) => SeaSample(up, heights[i])).ToArray();
             for (int y = 0; y < Grid; y++)
@@ -544,6 +548,11 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
         void WaterTriangle(Sample a, Sample b, Sample c)
         {
+            if (AffectedByLiquidEdit(a.P, b.P, c.P))
+            {
+                Water(a, b, c, a.P.Unit, 1);
+                return;
+            }
             Span<Sample> input = stackalloc Sample[3] { a, b, c };
             Span<Sample> clipped = stackalloc Sample[4];
             int count = 0;
@@ -567,28 +576,14 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
         void Water(Sample a, Sample b, Sample c, Double3 facing, float material)
         {
-            if (!Affected(a.P, b.P, c.P))
+            if (!AffectedByLiquidEdit(a.P, b.P, c.P))
             {
                 Tri(a, b, c, facing, material);
                 return;
             }
             Clip(a with { Field = WetField(a.P) }, b with { Field = WetField(b.P) }, c with { Field = WetField(c.P) }, 0);
 
-            bool Affected(Double3 one, Double3 two, Double3 three)
-            {
-                if (edits.Length == 0) return false;
-                var center = (one + two + three) / 3;
-                double radius = Math.Sqrt(Math.Max((one - center).LengthSquared,
-                    Math.Max((two - center).LengthSquared, (three - center).LengthSquared)));
-                foreach (var edit in edits)
-                {
-                    double limit = radius + edit.BoundsRadius;
-                    if ((center - edit.BoundsCenter).LengthSquared <= limit * limit) return true;
-                }
-                return false;
-            }
-
-            double WetField(Double3 point) => TerrainField.Sample(planet, point, edits) - .015;
+            double WetField(Double3 point) => TerrainField.Sample(planet, point, liquidEdits) - .015;
 
             void Clip(Sample one, Sample two, Sample three, int level)
             {
@@ -605,7 +600,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     Math.Max((two.P - three.P).LengthSquared, (three.P - one.P).LengthSquared)));
                 if (minimum > edge || minimum > 0 && edge <= .25)
                 {
-                    Tri(one, two, three, facing, material);
+                    EmitWater(one, two, three);
                     return;
                 }
                 if (maximum < -edge || maximum <= 0 && edge <= .25) return;
@@ -630,7 +625,37 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 }
                 for (int i = 1; i + 1 < count; i++)
                     if (WetField((output[0].P + output[i].P + output[i + 1].P) / 3) > 0)
-                        Tri(output[0], output[i], output[i + 1], facing, material);
+                        EmitWater(output[0], output[i], output[i + 1]);
+            }
+
+            void EmitWater(Sample one, Sample two, Sample three) =>
+                Tri(one with { Depth = EditedDepth(one.P) }, two with { Depth = EditedDepth(two.P) },
+                    three with { Depth = EditedDepth(three.P) }, facing, material);
+
+            double EditedDepth(Double3 point)
+            {
+                if (liquidDepths.TryGetValue(point, out double depth)) return depth;
+                var up = point.Unit;
+                const double step = .5, maximumDepth = 12;
+                double previous = 0;
+                for (double d = step; d <= maximumDepth; d += step)
+                {
+                    if (TerrainField.Sample(planet, point - up * d, liquidEdits) <= 0)
+                    {
+                        double low = previous, high = d;
+                        for (int i = 0; i < 5; i++)
+                        {
+                            double mid = (low + high) * .5;
+                            if (TerrainField.Sample(planet, point - up * mid, liquidEdits) > 0) low = mid;
+                            else high = mid;
+                        }
+                        liquidDepths[point] = high;
+                        return high;
+                    }
+                    previous = d;
+                }
+                liquidDepths[point] = maximumDepth;
+                return maximumDepth;
             }
 
             Sample Mid(Sample one, Sample two)
@@ -650,6 +675,19 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 }
                 return one;
             }
+        }
+
+        bool AffectedByLiquidEdit(Double3 one, Double3 two, Double3 three)
+        {
+            var center = (one + two + three) / 3;
+            double radius = Math.Sqrt(Math.Max((one - center).LengthSquared,
+                Math.Max((two - center).LengthSquared, (three - center).LengthSquared)));
+            foreach (var edit in liquidEdits)
+            {
+                double limit = radius + edit.BoundsRadius;
+                if ((center - edit.BoundsCenter).LengthSquared <= limit * limit) return true;
+            }
+            return false;
         }
 
         void StitchQuad(int x,int y,int i,bool bottom,bool right,bool top,bool left, Sample[] samples,
@@ -760,8 +798,22 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     }
                 }
                 vertices.Add(new((sample.P - origin).Float, shadingNormal, packed,
-                    liquid ? (float)sample.Depth : 0, facetTint));
+                    liquid ? (float)sample.Depth : 0, facetTint, liquid ? ShoreDistance(sample) : 100));
             }
+        }
+
+        float ShoreDistance(Sample sample)
+        {
+            if (shoreDistances.TryGetValue(sample.P, out float cached)) return cached;
+            double field = TerrainField.Sample(planet, sample.P, liquidEdits);
+            if (field <= .02) return shoreDistances[sample.P] = 0;
+            // The field gradient converts clearance at the water surface into an
+            // approximate distance along the surface to the terrain boundary.
+            var gradient = TerrainField.Gradient(planet, sample.P, liquidEdits);
+            var up = sample.P.Unit;
+            double tangent = (gradient - up * Double3.Dot(gradient, up)).Length;
+            float distance = (float)Math.Min(100, field / Math.Max(tangent, .001));
+            return shoreDistances[sample.P] = distance;
         }
 
         bool NearEdit(Double3 point)
