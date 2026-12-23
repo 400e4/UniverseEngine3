@@ -347,7 +347,8 @@ try
                 flightScene.Update(simulationClock.Seconds);
                 renderer.SystemView = flightScene.View(localReference, 1);
             }
-            else renderer.SystemView = localStar.View(comparisonReference ?? body,comparisonReference is null ? simulationClock.Seconds : 0,options.SunElevation,options.ComparisonDirection);
+            else renderer.SystemView = localStar.View(comparisonReference ?? body,comparisonReference is null ? simulationClock.Seconds : 0,
+                options.SunElevation,options.ComparisonDirection ?? (options.LandingBiome.HasValue ? body.EnvironmentalLandingDirection : null));
             if (flight is null && orbit && !systemPreview)
             {
                 if (!ImGui.GetIO().WantTextInput)
