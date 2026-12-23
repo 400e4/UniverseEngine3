@@ -9,6 +9,12 @@ public enum BiomeId
     PolarIce, Volcanic, AlienBiological
 }
 
+public enum EnvironmentalView
+{
+    Default, Temperature, Moisture, Elevation, Slope, GeologicalComposition,
+    BiologicalSuitability, PrimaryBiome, BiomeBlend, VegetationSuitability, RockSuitability
+}
+
 public readonly record struct BiomeDefinition(BiomeId Id, double TemperatureCenter, double TemperatureWidth,
     double MoistureCenter, double MoistureWidth, double MinimumPressure, bool RequiresBiology,
     Vector3 Palette, Vector3 MaterialWeights, double VegetationDensity, double RockDensity,

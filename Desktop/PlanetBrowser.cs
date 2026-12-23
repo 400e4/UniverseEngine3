@@ -318,6 +318,18 @@ internal sealed partial class PlanetBrowser
             body.EnvironmentalColorsEnabled = environmentalColors;
             renderer.InvalidateEnvironmentalSurface();
         }
+        var environmentalView = body.EnvironmentOverlay;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.BeginCombo("Environmental view", environmentalView.ToString()))
+        {
+            foreach (var view in Enum.GetValues<EnvironmentalView>())
+                if (ImGui.Selectable(view.ToString(), view == environmentalView))
+                {
+                    body.EnvironmentOverlay = view;
+                    renderer.InvalidateEnvironmentalSurface();
+                }
+            ImGui.EndCombo();
+        }
         bool environmentalObjects = body.EnvironmentalObjectsEnabled;
         if (ImGui.Checkbox("Environmental objects", ref environmentalObjects))
         {

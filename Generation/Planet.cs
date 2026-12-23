@@ -124,6 +124,7 @@ public sealed class Planet
     public PlanetProfile Profile { get; }
     public Double3 EnvironmentalLandingDirection { get; set; }
     public bool EnvironmentalColorsEnabled { get; set; } = true;
+    public EnvironmentalView EnvironmentOverlay { get; set; }
     public bool EnvironmentalObjectsEnabled { get; set; } = true;
     public double Relief { get; }
     public double? LiquidRadius => Profile.SeaLevel is double level ? Radius + Relief * level : null;
@@ -384,14 +385,33 @@ public sealed class Planet
         double temperature = environment.TemperatureKelvin;
         double moisture = environment.Moisture;
         double region = Noise.Value(up * 3.5, Seed + 52);
-        double detail = Noise.Value(up * 16, Seed + 51);
-        double tone = .48 + .38 * region + .08 * detail + altitude / Math.Max(1, Relief) * .38;
+        double detail = Noise.Value(up * 5, Seed + 51);
+        double tone = .48 + .38 * region + .025 * detail + altitude / Math.Max(1, Relief) * .07;
         if (!EnvironmentalColorsEnabled)
         {
             var legacyColor = Vector3.Lerp(Profile.Low, Profile.High, (float)Math.Clamp(tone, 0, 1));
             var legacyStratum = StratumAt(up, depth);
             return Vector3.Lerp(legacyColor, StratumColor(legacyStratum.Material),
                 (float)SmoothStep(.18, .72, depth - legacyStratum.TopDepth));
+        }
+        if (EnvironmentOverlay != EnvironmentalView.Default)
+        {
+            return EnvironmentOverlay switch
+            {
+                EnvironmentalView.Temperature => Ramp((temperature - 150) / 900,
+                    new(.12f,.20f,.78f), new(.10f,.68f,.78f), new(.86f,.78f,.20f), new(.82f,.16f,.08f)),
+                EnvironmentalView.Moisture => Vector3.Lerp(new(.78f,.42f,.20f), new(.10f,.52f,.34f), (float)moisture),
+                EnvironmentalView.Elevation => Ramp(.5 + altitude / Math.Max(1, 2 * Relief),
+                    new(.08f,.16f,.52f), new(.14f,.48f,.29f), new(.58f,.48f,.30f), new(.88f,.89f,.84f)),
+                EnvironmentalView.Slope => Vector3.Lerp(new(.18f,.52f,.22f), new(.70f,.68f,.62f), (float)Math.Clamp(environment.Slope * 2, 0, 1)),
+                EnvironmentalView.GeologicalComposition => environment.SurfaceMaterialWeights,
+                EnvironmentalView.BiologicalSuitability => Vector3.Lerp(new(.36f,.20f,.15f), new(.12f,.82f,.20f), (float)environment.BiologicalSuitability),
+                EnvironmentalView.PrimaryBiome => BiomeCatalog.Get(environment.PrimaryBiome).Palette,
+                EnvironmentalView.BiomeBlend => BlendPalette(environment),
+                EnvironmentalView.VegetationSuitability => Vector3.Lerp(new(.39f,.27f,.18f), new(.08f,.70f,.14f), (float)environment.VegetationSuitability),
+                EnvironmentalView.RockSuitability => Vector3.Lerp(new(.20f,.42f,.28f), new(.78f,.71f,.61f), (float)environment.RockSuitability),
+                _ => Vector3.Zero
+            };
         }
         var low = Profile.Low;
         var high = Profile.High;
@@ -404,12 +424,7 @@ public sealed class Planet
         var climate = Vector3.Lerp(Vector3.Lerp(dry, wet, (float)moisture), new(.10f,.31f,.12f), forest * .62f);
         climate = Vector3.Lerp(climate, new(.83f,.57f,.30f), dryland * .58f);
         climate = Vector3.Lerp(climate, new(.48f,.43f,.39f), (float)environment.Weight(BiomeId.Alpine) * .42f);
-        var biomePalette = Vector3.Zero;
-        foreach (var biome in BiomeCatalog.Primary)
-        {
-            var definition = BiomeCatalog.Get(biome);
-            biomePalette += definition.Palette * (float)environment.Weight(definition.Id);
-        }
+        var biomePalette = BlendPalette(environment);
         climate = Vector3.Lerp(climate, biomePalette, .68f);
         float climateWeight = Class is PlanetClass.Terran or PlanetClass.Ocean ? .62f : .24f;
         low = Vector3.Lerp(low, climate, climateWeight);
@@ -432,6 +447,24 @@ public sealed class Planet
         var layerColor = StratumColor(stratum.Material);
         double blend = SmoothStep(.18, .72, depth - stratum.TopDepth);
         return Vector3.Lerp(color, layerColor, (float)blend);
+
+        static Vector3 BlendPalette(EnvironmentalSample sample)
+        {
+            var palette = Vector3.Zero;
+            foreach (var biome in BiomeCatalog.Primary)
+            {
+                var definition = BiomeCatalog.Get(biome);
+                palette += definition.Palette * (float)sample.Weight(definition.Id);
+            }
+            return palette;
+        }
+
+        static Vector3 Ramp(double value, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            double t = Math.Clamp(value, 0, 1) * 3;
+            return t < 1 ? Vector3.Lerp(a, b, (float)t) : t < 2
+                ? Vector3.Lerp(b, c, (float)(t - 1)) : Vector3.Lerp(c, d, (float)(t - 2));
+        }
     }
 
     public GeologicalMaterialType InferGeologicalMaterial(Double3 direction, double depth)

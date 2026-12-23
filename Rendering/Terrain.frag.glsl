@@ -3,7 +3,7 @@
 //ATMOSPHERE
 layout(location=0) in vec3 relative;
 layout(location=1) in vec3 facet;
-layout(location=2) flat in vec4 material;
+layout(location=2) in vec4 material;
 layout(location=3) in float liquidDepth;
 layout(location=4) flat in float facetTint;
 layout(location=5) in float shoreDistance;
@@ -59,7 +59,7 @@ void main() {
             liquidKind == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
         albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
     }
-    albedo *= material.a == 0.0 ? 1.0 : facetTint;
+    albedo *= facetTint;
     vec3 color = albedo*(direct+diffuse+lamp);
     if (frame.celestial.x > 0.0)
         color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));

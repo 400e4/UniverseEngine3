@@ -62,7 +62,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
     private static readonly double[] BaseLayers =
         [-36,-34,-32,-30,-28,-26,-24,-22,-20,-18,-16,-14,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1,
          -SkinSampleOffset,0,SkinSampleOffset,1,2,4];
-    private readonly record struct Sample(Double3 P, double Field, double Depth);
+    private readonly record struct Sample(Double3 P, double Field, double Depth, Vector3 Color = default);
     
     public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits, TerrainEdit[]? liquidEdits = null)
     {
@@ -85,7 +85,8 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             int i = y * stride + x;
             ups[i] = patch.Direction(x/(double)Grid, y/(double)Grid);
             heights[i] = planet.Height(ups[i]);
-            surface[i] = new(ups[i] * (planet.Radius + heights[i]), 0, 0);
+            surface[i] = new(ups[i] * (planet.Radius + heights[i]), 0, 0,
+                planet.GroundColor(ups[i], heights[i], 0));
         }
         var environmentalLanding = planet.Surface(planet.EnvironmentalLandingDirection);
 
@@ -795,7 +796,8 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
         Sample SurfaceAt(double u,double v)
         {
             var direction = patch.Direction(u,v);
-            return new(direction*(planet.Radius+planet.Height(direction)),0,0);
+            double height = planet.Height(direction);
+            return new(direction*(planet.Radius+height),0,0,planet.GroundColor(direction,height,0));
         }
 
         void Tetra(Sample a, Sample b, Sample c, Sample d)
@@ -831,16 +833,19 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             var normal = cross.Unit;
             if (Double3.Dot(normal,facing) < 0) { (b,c) = (c,b); normal = -normal; }
             var center = (a.P + b.P + c.P) / 3;
-            double depth = (a.Depth+b.Depth+c.Depth)/3;
-            var color = material switch
+            Vector3 ColorAt(Sample sample) => material switch
             {
                 1 or 8 => planet.Profile.Liquid,
                 3 or 6 => new Vector3(.05f, .39f, .59f),
                 4 or 7 => new Vector3(.19f, .27f, .34f),
                 5 => new Vector3(.20f, .56f, .66f),
-                _ => planet.GroundColor(center.Unit, center.Length - planet.Radius + depth, depth)
+                _ when sample.Color != Vector3.Zero => sample.Color,
+                _ => planet.GroundColor(sample.P.Unit,
+                    sample.P.Length - planet.Radius + sample.Depth, sample.Depth)
             };
-            var packed = new Vector4(color, material);
+            var packedA = new Vector4(ColorAt(a), material);
+            var packedB = new Vector4(ColorAt(b), material);
+            var packedC = new Vector4(ColorAt(c), material);
             bool liquid = material == 1 || material >= 3;
             var shadingNormal = normal;
             if (material == 0 && !cut)
@@ -851,20 +856,15 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     Noise.Value(center / 11, normalSeed + 1),
                     Noise.Value(center / 11, normalSeed + 2));
                 var tangent = facetField - normal * Double3.Dot(facetField, normal);
-                shadingNormal = (normal + tangent * .18).Unit;
+                shadingNormal = (normal + tangent * .10).Unit;
             }
             var n = shadingNormal.Float;
-            ulong shadeSeed = planet.Seed ^ 0x5a17c43e9bd26871UL;
-            double shadeNoise =
-                .50 * Noise.Value(center / 3.5, shadeSeed) +
-                .32 * Noise.Value(center / 22, shadeSeed + 1) +
-                .18 * Noise.Value(center / 900, shadeSeed + 2);
-            float facetTint = liquid ? 1f : (float)(1 + .085 * shadeNoise);
-            AddVertex(a);
-            AddVertex(b);
-            AddVertex(c);
+            const float facetTint = 1f;
+            AddVertex(a, packedA);
+            AddVertex(b, packedB);
+            AddVertex(c, packedC);
 
-            void AddVertex(Sample sample)
+            void AddVertex(Sample sample, Vector4 surfaceColor)
             {
                 var shadingNormal = n;
                 if (cut && cutNormals is not null && Math.Abs(sample.Depth) > SkinSampleOffset &&
@@ -877,7 +877,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                         cutNormals.Add(sample.P, shadingNormal);
                     }
                 }
-                vertices.Add(new((sample.P - origin).Float, shadingNormal, packed,
+                vertices.Add(new((sample.P - origin).Float, shadingNormal, surfaceColor,
                     liquid ? (float)sample.Depth : 0, facetTint, liquid ? ShoreDistance(sample) : 100));
             }
         }
