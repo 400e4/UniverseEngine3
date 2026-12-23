@@ -34,6 +34,7 @@ try
         Console.WriteLine("--verify-terrain");
         Console.WriteLine("--terrain-slice <file.json> (headless field, LOD and liquid inspection)");
         Console.WriteLine("--landing-biome <BiomeId> selects a deterministic safe surface site; options: " + string.Join(", ", Enum.GetNames<BiomeId>()));
+        Console.WriteLine("--flora-preview renders a Forest site without the landing vegetation clearing");
         Console.WriteLine("--no-session (skip world save and restore for this run)");
         Console.WriteLine("--rock-preview (start near a generated outcrop without loading or saving a session)");
         Console.WriteLine("--monochrome-terrain (neutral terrain; disables surface assets, colors, atmosphere, and clouds)");
@@ -121,8 +122,10 @@ try
         var walker = new Walker(terrain);
         if (options.LandingBiome is { } landingBiome)
         {
+            if (options.FloraPreview && !profile.Solid)
+                throw new ArgumentException("--flora-preview requires a solid planetary surface.");
             var direction = body.FindLandingDirection(landingBiome);
-            body.EnvironmentalLandingDirection = direction;
+            body.EnvironmentalLandingDirection = options.FloraPreview ? -direction : direction;
             var point = body.Surface(direction);
             var heading = (body.Heading - direction * Double3.Dot(body.Heading, direction)).Unit;
             walker = new Walker(terrain, point, heading);
@@ -351,7 +354,9 @@ try
                 flightScene.Update(simulationClock.Seconds);
                 renderer.SystemView = flightScene.View(localReference, 1);
             }
-            else renderer.SystemView = localStar.View(comparisonReference ?? body,comparisonReference is null ? simulationClock.Seconds : 0,options.SunElevation,options.ComparisonDirection);
+            else renderer.SystemView = localStar.View(comparisonReference ?? body,
+                comparisonReference is null ? simulationClock.Seconds : 0, options.SunElevation,
+                options.ComparisonDirection ?? (options.LandingBiome.HasValue ? walker.Feet.Unit : null));
             if (flight is null && orbit && !systemPreview)
             {
                 if (!ImGui.GetIO().WantTextInput)
@@ -670,7 +675,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null,
     string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false,
-    BiomeId? LandingBiome = null, bool MonochromeTerrain = false)
+    BiomeId? LandingBiome = null, bool MonochromeTerrain = false, bool FloraPreview = false)
 {
     public static Options Parse(string[] args)
     {
@@ -735,6 +740,9 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                         throw new ArgumentException($"Unknown landing biome '{biome}'.");
                     options = options with { LandingBiome = landingBiome };
                     break;
+                case "--flora-preview":
+                    options = options with { LandingBiome = BiomeId.Forest, NoSession = true, FloraPreview = true };
+                    break;
                 case "--terrain-v4": options = options with { TerrainVersion = Planet.LegacyTerrainVersion }; break;
                 case "--terrain-v5": options = options with { TerrainVersion = Planet.RegionalTerrainVersion }; break;
                 case "--terrain-v6": options = options with { TerrainVersion = Planet.InlandTerrainVersion }; break;
@@ -783,6 +791,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
             throw new ArgumentException("--terrain-comparison requires a standalone preset.");
         if (options.RockPreview && (options.Orbit || options.Coordinates.HasValue || options.MineDemo))
             throw new ArgumentException("--rock-preview requires a standalone surface view.");
+        if (options.FloraPreview && (options.Orbit || options.Coordinates.HasValue || options.MineDemo))
+            throw new ArgumentException("--flora-preview requires a standalone surface view.");
         bool flightRequested = options.Flight || options.Destination.HasValue || options.AimAt.HasValue;
         if (options.Coordinates is null && (explicitGalaxy || options.BodyId.HasValue || options.SystemPreview || flightRequested))
             throw new ArgumentException("Galaxy seeds, body IDs, previews and flight require --system X,Y,Z.");

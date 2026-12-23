@@ -141,6 +141,20 @@ landscape composition.
 
 ![Seed 19 layered geological asset preview](evidence/p2/seed19-layered-rock-oblique-preview.png)
 
+### Close flora and mixed asset preview
+
+The `--flora-preview` diagnostic selects a deterministic Forest biome and moves the
+vegetation clearing away from the camera. It also anchors the requested sun elevation
+at that selected site. Seed 2026 at Earth radius shows conifer, broad-canopy, shrub
+and ground vegetation alongside layered rocks. The frame held 60 FPS after 120
+settled frames, with 1,707 active patches, 555 drawn, 802,416 triangles, 251.2 MiB
+raw vertex buffers, and 1,883 environmental objects in active patch meshes. This is
+an asset-family inspection frame, not a composition acceptance result: the flora is
+sparse, one large mound dominates the background, and the scene still needs better
+regional composition and closer species silhouettes.
+
+![Seed 2026 Forest flora and geological assets](evidence/p2/seed2026-forest-flora-preview.png)
+
 An additional 9 km Terran view reveals that the smooth monochrome comparison was
 masking strong per-face material variation: in normal color, the terrain still reads
 as dense camouflage. The surface-object count is zero at this altitude, so it does
