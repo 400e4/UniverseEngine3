@@ -20,7 +20,7 @@ internal readonly record struct WorldSelection(ulong SystemSeed, uint Slot, Plan
 }
 
 internal readonly record struct BrowserAction(WorldSelection? World = null, bool ReturnToOrbit = false,
-    bool DescendHeld = false, bool Close = false, WorldSelection? FlightDestination = null, bool FindRiver = false);
+    bool DescendHeld = false, bool Close = false, WorldSelection? FlightDestination = null);
 
 internal sealed partial class PlanetBrowser
 {
@@ -81,7 +81,7 @@ internal sealed partial class PlanetBrowser
     }
 
     public BrowserAction Draw(WorldSelection selection, TerrainState terrain, Walker walker, VulkanPlanetRenderer renderer,
-        bool orbit, bool landing, LandingApproach? approach, Double3 orbitDirection, RiverView? river)
+        bool orbit, bool landing, LandingApproach? approach, Double3 orbitDirection)
     {
         var planet = terrain.Planet;
         var size = ImGui.GetIO().DisplaySize;
@@ -99,16 +99,10 @@ internal sealed partial class PlanetBrowser
                 ImGui.TextColored(Accent, "System preview");
                 ImGui.SameLine();
             }
-            else action = DrawWorldHeader(selection, planet, walker, renderer, orbit, landing, approach, orbitDirection, river);
+            else action = DrawWorldHeader(selection, planet, walker, renderer, orbit, landing, approach, orbitDirection);
             if (ImGui.Button("Hide [F1]")) action = action with { Close = true };
-            if (!wasShowingOrbits && (selection.Location is null || river.HasValue) && (orbit || approach is not null))
+            if (!wasShowingOrbits && selection.Location is null && (orbit || approach is not null))
                 ImGui.TextColored(Muted,orbit ? "Right-drag or use arrow keys to rotate" : "Release to stop  /  Hold Space to descend");
-            if (!wasShowingOrbits && approach is null && planet.Hydrology?.Reaches.Count > 0)
-            {
-                if (ImGui.Button("Find river")) action = action with { FindRiver = true };
-                if (orbit && river is { } view)
-                    ImGui.TextColored(Muted, view.Species == SurfaceLiquid.Methane ? "Methane river bank" : "Water river bank");
-            }
             ImGui.Spacing();
 
             if (ImGui.BeginTabBar("PlanetPanel"))
@@ -159,9 +153,9 @@ internal sealed partial class PlanetBrowser
     }
 
     private static BrowserAction DrawWorldHeader(WorldSelection selection, Planet planet, Walker walker, VulkanPlanetRenderer renderer,
-        bool orbit, bool landing, LandingApproach? approach, Double3 orbitDirection, RiverView? river)
+        bool orbit, bool landing, LandingApproach? approach, Double3 orbitDirection)
     {
-        if (selection.Location is not null && !river.HasValue)
+        if (selection.Location is not null)
         {
             ImGui.TextColored(Accent, "Generated system");
             ImGui.TextDisabled("F  Resume free flight");
@@ -329,18 +323,17 @@ internal sealed partial class PlanetBrowser
                 Row("Volatile inventory", $"{geology.Inputs.VolatileFraction:P2}");
                 Row("Tidal heat proxy", $"{geology.Inputs.TidalHeatFlux:G3} W/m?");
                 Row("Activity proxy", $"{geology.Activity:P0}");
-                Row("Province / resistance", $"{site.Province} / {site.Resistance:F2}");
+                Row("Province / family", $"{site.Province} / {site.ProvinceFamily}");
+                Row("Resistance / renewal", $"{site.Resistance:F2} / {geology.Profile.SurfaceRenewal:P0}");
+                var earliest = geology.History[0];
+                var present = geology.History[^1];
+                Row("Geological history", $"{earliest.DominantFamily} → {present.DominantFamily}");
                 Row("Base / final elevation", $"{site.BaseElevation:F1} / {site.Elevation:F1} m");
                 Row("Uplift / ridges", $"{site.Uplift:F1} / {site.Ridges:F1} m");
                 Row("Volcanism / impact", $"{site.Volcanism:F1} / {site.Impact:F1} m");
                 Row("Glacial / wind potential", $"{site.Glaciation:P0} / {site.Wind:P0}");
                 Row("Erosion / deposition", $"{site.Erosion:F1} / {site.Sediment:F1} m");
                 Row("Local temperature estimate", $"{site.Temperature:F1} K");
-                Row("Drainage liquid / accumulation", $"{site.Liquid} / {site.Accumulation:F1}");
-                if (body.LiquidAt(inspectionDirection) is { Landform: not LiquidLandform.Sea } liquid)
-                    Row("Inland liquid", $"{liquid.Species} {liquid.Landform}, {liquid.Radius - body.Radius:F1} m datum");
-                Row("Drainage direction", site.Downstream < 0 ? "Sink" :
-                    $"{site.DrainageDirection.X:F2}, {site.DrainageDirection.Y:F2}, {site.DrainageDirection.Z:F2}");
                 Row("Slope / curvature", $"{Math.Atan(site.Slope) * 180 / Math.PI:F1} deg / {site.Curvature:G3} 1/m");
                 ImGui.EndTable();
             }
@@ -368,29 +361,12 @@ internal sealed partial class PlanetBrowser
                     Row("Terrain ahead",$"{(hit-walker.Eye).Length:F1} m");
                     var material = terrain.Inspect(hit);
                     Row("Scalar field at hit",$"{material.Field:G4} m");
+                    Row("Geological material", material.Material?.ToString() ?? "Unknown");
+                    Row("Stratum depth", $"{material.StratumDepth:F1} m");
+                    Row("Material resistance", material.Resistance?.ToString("F2", CultureInfo.InvariantCulture) ?? "Unknown");
                     if (material.DepositRevision is int deposit) Row("Deposited material", $"Edit {deposit}");
                     else if (material.Province is int province) Row("Geological province", $"{province}");
                 }
-            }
-            ImGui.EndTable();
-        }
-        if (terrain.LiquidRevision > 0 && ImGui.CollapsingHeader("Hydraulics") && BeginFacts("HydraulicFacts"))
-        {
-            var state = terrain.Hydraulics.Inspect();
-            Row("Cells / awake", $"{state.Cells:N0} / {state.Awake:N0}");
-            Row("Face apertures", $"{state.FaceApertures:N0}");
-            Row("Liquid / displaced", $"{state.LiquidVolume:F2} / {state.DisplacedVolume:F2} m³");
-            Row("Reservoir exchange", $"{state.NetReservoirExchange:F2} m³");
-            Row("Conservation error", $"{state.ConservationError:G4} m³");
-            Row("Last CPU step", $"{state.StepMilliseconds:F2} ms");
-            Row("Estimated state", $"{state.EstimatedStateBytes / 1024.0:F0} KiB");
-            var point = orbit ? body.Surface(renderer.InspectionDirection) : walker.Eye;
-            if (terrain.Hydraulics.TrySample(LiquidCellId.At(point), out var cell))
-            {
-                Row("Cell", $"{cell.Id.X}, {cell.Id.Y}, {cell.Id.Z}");
-                Row("Capacity / occupied", $"{cell.Capacity:F3} / {cell.Volume:F3} m³");
-                Row("Head above datum", $"{cell.Head - body.Radius:F3} m");
-                Row("Flow", $"{cell.Flow.X:F3}, {cell.Flow.Y:F3}, {cell.Flow.Z:F3} m³/s");
             }
             ImGui.EndTable();
         }

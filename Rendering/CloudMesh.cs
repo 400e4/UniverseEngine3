@@ -65,22 +65,12 @@ internal static class CloudMesh
             var a1 = Envelope(a,Bank);
             var b1 = Envelope(b,Bank);
             var c1 = Envelope(c,Bank);
-            vertices.Add(new(a0, Normal(a, Tower), a1, Normal(a, Bank)));
-            vertices.Add(new(b0, Normal(b, Tower), b1, Normal(b, Bank)));
-            vertices.Add(new(c0, Normal(c, Tower), c1, Normal(c, Bank)));
+            var normal0 = Vector3.Normalize(Vector3.Cross(b0-a0,c0-a0));
+            var normal1 = Vector3.Normalize(Vector3.Cross(b1-a1,c1-a1));
+            vertices.Add(new(a0, normal0, a1, normal1));
+            vertices.Add(new(b0, normal0, b1, normal1));
+            vertices.Add(new(c0, normal0, c1, normal1));
         }
-    }
-
-    private static Vector3 Normal(Vector3 ray, Lobe[] lobes)
-    {
-        var tangent = Vector3.Normalize(Vector3.Cross(ray, Math.Abs(ray.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
-        var across = Vector3.Cross(ray, tangent);
-        const float step = .002f;
-        var side = Envelope(Vector3.Normalize(ray + tangent * step), lobes)
-            - Envelope(Vector3.Normalize(ray - tangent * step), lobes);
-        var vertical = Envelope(Vector3.Normalize(ray + across * step), lobes)
-            - Envelope(Vector3.Normalize(ray - across * step), lobes);
-        return Vector3.Normalize(Vector3.Cross(side, vertical));
     }
 
     private static Vector3 Envelope(Vector3 ray, ReadOnlySpan<Lobe> lobes)

@@ -1,0 +1,34 @@
+# Stylized planets and terrain tool
+
+## Goal and starting point
+
+Use the existing coordinate-seeded stellar systems and per-body `Planet.Create` descriptors. Keep the same world identity, physical radius, gravity and session edit records across flight, landing and walking. The visual target is readable, colorful, faceted terrain with strong large-scale silhouettes and recognizable biome palettes. Terrain interaction should support continuous excavation, building and slope-preserving leveling, including caves and overhangs. The reference terrain tool supports lowering, raising and leveling; leveling can form ramps and walls ([Astroneer terrain tool](https://astroneer.wiki.gg/wiki/Terrain_Tool)). This is a direction for the engine, not a claim of visual or gameplay parity.
+
+The current engine already has generated body integration, a shared implicit density field, ordered sphere and capsule edits, volumetric local meshes, flat facets, radial gravity, caves and per-body saved edits. Distant terrain is heightfield-based; edited and nearby terrain uses volumetric meshes. Current local water is an ocean sphere, not a simulated fluid system.
+
+## Implementation sequence
+
+1. **Shared terrain tool:** keep editing, collision, inspection, saves and worker snapshots on the same authoritative field. Add a level brush with a plane fixed for the duration of a stroke, preserving its orientation across streamed patches. This first implementation is present: hold Y to level, T to deposit, and left mouse to excavate. The level brush currently uses individual spherical stamps, has no soil inventory, preview or adjustable size, and requires interactive validation.
+2. **Continuous strokes and feedback:** resample brush movement by distance rather than frame rate; sweep between samples without gaps. Show the brush footprint, target plane, radius, tool mode and invalid placement. Avoid enclosing the player using body collision tests. Define soil accounting, stroke undo and bounded storage before layering those features onto saves.
+3. **Art direction:** introduce an explicitly versioned, per-body stylized appearance profile derived deterministically from existing generated descriptors. Tune broad color regions, subsurface layers, biome transitions and facet scale together; keep gas bodies separate. Build matched orbit, approach, ground, cave and edited-terrain captures for several body classes and seeds. Avoid modifying terrain geometry solely through a shader so collision and the visible surface stay aligned.
+
+   Initial visual corrections: miniature solid worlds lift compressed cloud layers above exaggerated terrain relief. Surface colors combine a broad seeded region field with finer variation, and the Terran palette has a greener low color. Seed 19 ground and orbit captures show the change, but do not establish the look across planet classes. The orbit capture still shows a conspicuous ring of small, isolated clouds; cloud composition, biome styling and visual validation across generated systems need further work. Captures used `--no-session` on a GTX 1050, at the same seed and default camera.
+
+   Miniature solid planets now use the 80-triangle cloud mesh for distant banks. This softens some shard-like silhouettes but does not resolve the detached cloud ring. In one seed 19 orbit capture, cloud triangles rose from 4,780 to 19,120 for the same 239 instances; the 3-frame capture is not a performance benchmark. Large planets and giant clouds keep the previous distant mesh.
+
+   Miniature cloud placement now uses broader weather regions and a coverage-dependent bank size. Isolated seed 19 orbit captures changed from 239 instances and 19,120 cloud triangles to 166 and 13,280. The result groups clouds more, but seed 73 still shows many separate white shapes and dither at the limb; an earlier seed 19 ground capture also showed a large cloud at the horizon. See `captures/visual-plan-current.png`, `captures/visual-plan-terran-final.png`, and `captures/visual-plan-ocean-final.png`. These short captures on a GTX 1050 are visual checks, not benchmarks or approval of the full art direction. Ground, cave and approach views need further validation after final tuning.
+
+   A further selection adjustment leaves more gaps in miniature cloud decks. The same orbit captures now contain 90 instances for seed 19 and 371 for seed 73. See `captures/visual-terran-next.png`, `captures/visual-ocean-next.png`, and `captures/visual-ground-next.png`. The ground camera happens to face a clear area; this does not establish that clouds cannot appear oversized near the horizon. The ocean clouds still resemble separate repeated shapes, and the limb fade remains visibly dithered.
+
+   Version 9 integrates seeded outcrops into the terrain field. `--rock-preview` picks a nearby outcrop and isolates the session for repeatable ground captures. Grass skips rock surfaces and anchors to the streamed surface triangles; the seed 19 preview no longer shows the floating grass that was visible on the outcrop. This view does not validate every LOD transition or editing interaction. Outcrops currently read as broad faceted mounds rather than small individual stones.
+4. **Terrain and streaming:** design terrain silhouettes and cave networks for exploration at both miniature and large radii. Keep edit boundaries, 2:1 LOD seams, collision, density queries and restored saves consistent. Measure moving-camera streaming, long strokes and repeated edits, and set frame-time, memory and disk budgets before expanding edit depth or density.
+5. **World dressing and playtesting:** add deterministically placed stylized rocks, plants and resources linked to biome and slope, with placement invalidated or re-evaluated when supporting terrain changes. Validate walking, tunneling, building bridges, ramps, cave entrances, leaving and revisiting a generated system, and save/reload.
+
+## Acceptance evidence still needed
+
+- Side-by-side rendered orbit, ground and cave views across multiple generated worlds; approval of the desired palette and silhouette treatment.
+- Interactive footage of dig, deposit and level strokes including a ramp, a platform, a tunnel and a patch boundary; confirmation that the player cannot become trapped by addition.
+- Save/reload and body-switch tests for mixed edit types, including legacy records; density, rendered surface and collision agreement after LOD transitions.
+- Frame-time and memory measurements during long edits and planetary approach, with hardware and renderer validation coverage identified.
+
+The current capture harness can use an existing saved world. A mining demo is only applied when that world's revision is zero, so a capture with prior edits is not evidence that the demo brush ran. A dedicated isolated capture scenario for each tool remains to be added.

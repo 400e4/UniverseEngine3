@@ -10,9 +10,12 @@ layout(location=5) in vec4 upHeight;
 layout(location=6) in vec4 eastDepth;
 layout(location=7) in vec4 colorPhase;
 layout(location=8) in vec4 visibility;
-layout(location=0) out vec3 color;
+layout(location=0) flat out vec3 color;
 layout(location=1) out vec3 relative;
 layout(location=2) flat out vec4 fade;
+layout(location=3) out vec3 localPoint;
+layout(location=4) flat out vec3 localEye;
+layout(location=5) flat out float cloudPhase;
 
 void main() {
     float phase = abs(colorPhase.w)*6.2831853;
@@ -22,12 +25,6 @@ void main() {
     vec3 horizontal = joined ? east : east*cos(phase)+north*sin(phase);
     mat3 orientation = mat3(horizontal,upHeight.xyz,cross(horizontal,upHeight.xyz));
     vec3 scale = vec3(centerWidth.w,upHeight.w,eastDepth.w);
-    float proximity = length(transpose(orientation)*centerWidth.xyz/scale);
-    float enteringCloud = smoothstep(.99,1.72,proximity);
-    if (enteringCloud < .018) {
-        gl_Position = vec4(2,2,0,1);
-        return;
-    }
     // Both templates share the same angular topology. Interpolation and displacement keep the bank sealed.
     float shape = joined ? .96 : fract(colorPhase.w*7.183);
     vec3 point = mix(basePoint,alternatePoint,shape);
@@ -35,6 +32,9 @@ void main() {
     float displacement = 1.0+.046*sin(dot(point,vec3(3.1,2.7,4.2))+phase+frame.planetary.w*.14)
         +.022*cos(dot(point,vec3(-4.5,3.0,2.8))-phase);
     relative = centerWidth.xyz + orientation*(point*scale*displacement);
+    localPoint = point*displacement;
+    localEye = transpose(orientation)*(-centerWidth.xyz)/scale;
+    cloudPhase = phase;
     gl_Position = frame.viewProjection*vec4(relative,1.0);
 
     vec3 eye = eyePosition();
@@ -54,6 +54,7 @@ void main() {
         AirLight air = aerialPerspective(eye,centerWidth.xyz/distance,distance*frame.planetary.x,incoming,ambient);
         cloud = cloud*air.transmittance+air.radiance;
     }
-    color = displayColor(cloud);
-    fade = vec4(upHeight.w,visibility.y,enteringCloud*(1.0-exp(-visibility.z*.85)),visibility.w);
+    // Constant face lighting keeps each low-poly plane legible after tonemapping.
+    color = displayColor(cloud) * (.68 + .32*clamp(.45*wrap+.55*upper,0.0,1.0));
+    fade = vec4(upHeight.w,visibility.y,1.0-exp(-visibility.z*.85),visibility.w);
 }

@@ -71,8 +71,6 @@ internal static partial class Verify
         VerifyGeomorphology();
         VerifyTerrainAuthority();
         VerifyTerrainContinuity();
-        RunHydrology();
-        VerifyV6RiverMeanders();
         VerifyCaveRoof();
         VerifyOceanCoverage();
         VerifyOceanMeshShoreline();
@@ -115,7 +113,7 @@ internal static partial class Verify
 
     private static void VerifyNearPlanetLod()
     {
-        var planet = Planet.Create(new(18,19),19,radius:6_371_000,gravity:9.81);
+        var planet = Planet.Create(new(18,19),19,radius:6_371_000,gravity:9.81,classOverride:PlanetClass.Terran);
         var terrain = new TerrainState(planet);
         var radial = planet.Landing.Unit;
         var surface = planet.Surface(radial);
@@ -134,6 +132,40 @@ internal static partial class Verify
             surface + radial*200,-radial,planet.Heading,false,0,Descending:true));
         var volume = PatchStream.Select(terrain,new PlanetCamera(
             surface + radial*50,-radial,planet.Heading,false,0,Descending:true));
+        var closeCamera = new PlanetCamera(surface + radial * 50, -radial, planet.Heading, false, 0, Descending: true);
+        for (int level = 1; level <= 4; level++)
+        {
+            var intermediate = PatchStream.Select(terrain, closeCamera, level);
+            double coverage = intermediate.Sum(tile => Math.Pow(.25, tile.Key.Patch.Level));
+            Require(intermediate.Max(tile => tile.Key.Patch.Level) == level &&
+                Math.Abs(coverage - 6) < 1e-9 && intermediate.All(tile => !tile.Key.Volume),
+                "intermediate approach levels cover all six faces before local volumetric refinement");
+        }
+        var propTiles = PatchStream.Select(terrain, new PlanetCamera(
+            surface + radial * 3, -radial, planet.Heading, false, 0));
+        bool HasPropsAt(double metres)
+        {
+            var direction = (surface + planet.Heading * metres).Unit;
+            var tile = propTiles.Single(item => Patch.AtDirection(direction, item.Key.Patch.Level) == item.Key.Patch);
+            return tile.Key.Props;
+        }
+        Require(HasPropsAt(150) && !HasPropsAt(400),
+            "seeded surface stones stream to 220 m without extending volumetric terrain detail");
+        bool HasGrassAt(double metres)
+        {
+            var direction = (surface + planet.Heading * metres).Unit;
+            var tile = propTiles.Single(item => Patch.AtDirection(direction, item.Key.Patch.Level) == item.Key.Patch);
+            return tile.Key.Grass;
+        }
+        Require(HasGrassAt(50) && !HasGrassAt(150),
+            "grass is restricted to suitable planets and a shorter draw distance than rocks");
+        var smallPlanet = Planet.Create(new(18,19),19,radius:180,classOverride:PlanetClass.Terran);
+        var smallSurface = smallPlanet.Surface(smallPlanet.Landing.Unit);
+        var smallTiles = PatchStream.Select(new TerrainState(smallPlanet), new PlanetCamera(
+            smallSurface + smallPlanet.Landing.Unit * 3, -smallPlanet.Landing.Unit, smallPlanet.Heading, false, 0));
+        Require(smallTiles.Length < 256 && smallTiles.Max(tile => tile.Key.Patch.Level) <= 4,
+            $"small planets scale their minimum surface LOD ({smallTiles.Length} patches, " +
+            $"deepest {smallTiles.Max(tile => tile.Key.Patch.Level)}) to avoid excessive GPU mesh allocations");
         int deepestSelected = noVolume.Max(tile => tile.Key.Patch.Level);
         var leaves = noVolume.Select(tile => tile.Key.Patch).ToHashSet();
         int maximumNeighborGap = 0;
@@ -223,10 +255,29 @@ internal static partial class Verify
 
     private static void VerifyCloudLod()
     {
+        var miniature = Planet.Create(new(0,0),19,180,classOverride: PlanetClass.Terran);
+        var rawCloud = CloudStream.LayerGeometry(miniature.Profile.Air.LowCloud,.062f);
+        var liftedCloud = CloudStream.ClearMiniatureTerrain(miniature,rawCloud);
+        Require(liftedCloud.X >= 1 + 1.5 * miniature.Relief / miniature.Radius &&
+            Math.Abs((liftedCloud.Y-liftedCloud.X)-(rawCloud.Y-rawCloud.X)) < .000001 &&
+            liftedCloud.W == rawCloud.W, "miniature cloud clearance preserves layer thickness and opacity");
+        var miniEye = miniature.Landing.Unit * (miniature.Radius * 2.85);
+        var miniCamera = new PlanetCamera(miniEye, -miniEye.Unit, miniature.Heading, true, 0);
+        var miniRight = Double3.Cross(miniCamera.Look, miniCamera.Up).Unit;
+        var miniUp = Double3.Cross(miniRight, miniCamera.Look).Unit;
+        var miniVisibility = new PlanetVisibility(miniCamera, miniCamera.Look, miniRight, miniUp, 1.15, .72,
+            miniature.Radius - miniature.Relief * 1.25 - 8);
+        var miniStream = new CloudStream();
+        miniStream.Update(miniature, miniCamera, miniVisibility, liftedCloud, default, 1.66f);
+        var miniInstances = new CloudInstance[CloudStream.InstanceLimit];
+        Require(miniStream.Write(miniInstances, miniEye, CloudLod.Distant) == 0 &&
+            miniStream.Write(miniInstances, miniEye, CloudLod.Middle) > 0,
+            "miniature orbit clouds use the less angular mesh within the instance budget");
         var planet = Planet.Create(new(0,0),12345,atmosphereReference: AtmosphereReference.Earth, terrainVersion: Planet.LegacyTerrainVersion);
         var air = planet.Profile.Air;
         float height = (float)(air.ScaleHeight(planet.Gravity)/planet.Radius);
         var low = CloudStream.LayerGeometry(air.LowCloud,height);
+        Require(CloudStream.ClearMiniatureTerrain(planet,low) == low, "large-planet cloud geometry remains unchanged");
         var high = CloudStream.LayerGeometry(air.HighCloud,height);
         var instances = new CloudInstance[CloudStream.InstanceLimit];
         var stream = new CloudStream();
@@ -486,60 +537,6 @@ internal static partial class Verify
                 Double3.Dot(approach.Camera.Up,walker.ViewUp) > .999999,"walking inherits the centered arrival view");
         }
         Console.WriteLine("Verified orbit targeting, centered hold-to-land, release and terrain gating at cartoon and Earth scale");
-    }
-
-    private static void VerifyV6RiverMeanders()
-    {
-        var planet = Planet.Create(new(18,19),19,radius:6_371_000,gravity:9.81,
-            atmosphereReference: AtmosphereReference.Earth,terrainVersion:Planet.InlandTerrainVersion);
-        var view = RiverView.Find(planet,planet.ObservationDirection) ??
-            throw new InvalidOperationException("v6 preview finds an inland river");
-
-        RiverReach selected = default;
-        double closestT = 0, nearest = double.PositiveInfinity;
-        foreach (var reach in planet.Hydrology!.Reaches)
-        for (int sample = 0; sample <= 128; sample++)
-        {
-            double t = sample / 128d;
-            double distance = (reach.Center(t) - view.River).LengthSquared;
-            if (distance >= nearest) continue;
-            selected = reach;
-            closestT = t;
-            nearest = distance;
-        }
-
-        double reachLength = (selected.End - selected.Start).Length * planet.Radius;
-        double cameraHeight = view.Orbit().Camera(planet).Eye.Length - planet.Surface(view.Bank).Length;
-        double focusFraction = Math.Min(.15, 2 * cameraHeight / reachLength);
-        double from = Math.Max(0, closestT - focusFraction * .5);
-        double to = Math.Min(1, closestT + focusFraction * .5);
-        var start = selected.Center(from);
-        var end = selected.Center(to);
-        double localMeanderWidths = Enumerable.Range(1,31).Max(sample =>
-        {
-            double fraction = sample / 32d;
-            var chord = Double3.Lerp(start,end,fraction).Unit;
-            var center = selected.Center(from + (to - from) * fraction);
-            return Math.Abs(Double3.Dot(center - chord,selected.Across)) / selected.Width;
-        });
-        Require(localMeanderWidths > 1.2 &&
-            (selected.Center(0) - selected.Start).Length < 1e-10 &&
-            (selected.Center(1) - selected.End).Length < 1e-10,
-            "v6 river preview has a camera-scale bend and continuous endpoints");
-
-        var tangent = selected.Center(Math.Min(1,closestT + .001)) -
-            selected.Center(Math.Max(0,closestT - .001));
-        tangent = (tangent - view.Bank * Double3.Dot(tangent,view.Bank)).Unit;
-        var editDirection = (view.Bank + tangent * (70 / planet.Radius)).Unit;
-        var editCenter = planet.Surface(editDirection);
-        var editedTerrain = new TerrainState(planet);
-        editedTerrain.Restore([new SerializableExcavation(editCenter.X,editCenter.Y,editCenter.Z,1.8,1)]);
-        var closeCamera = view.Orbit(planet,19).Camera(planet);
-        var editedTiles = PatchStream.Select(editedTerrain,closeCamera)
-            .Where(tile => tile.Edits.Any(edit => edit.Revision == 1)).ToArray();
-        Require(editedTiles.Length > 0 && editedTiles.All(tile => tile.Key is { Volume: true, Revision: 1 }),
-            "regional liquid tiles retain volumetric edit coverage and invalidate their cached mesh");
-        Console.WriteLine($"Verified v6 preview meander: {localMeanderWidths:F1} channel widths across {2 * cameraHeight:F0} m");
     }
 
     private static void VerifyCaveRoof()

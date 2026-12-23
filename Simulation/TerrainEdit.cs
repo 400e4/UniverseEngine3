@@ -5,12 +5,14 @@ namespace Universe.Simulation;
 public enum TerrainOperation
 {
     Excavate,
-    Deposit
+    Deposit,
+    Level
 }
 
 /// <summary>A sphere or swept sphere in planet-local metres. Subtraction and union are applied in revision order.</summary>
 public readonly record struct TerrainEdit(Double3 Center, double Radius, int Revision,
-    TerrainOperation Operation = TerrainOperation.Excavate, Double3? End = null)
+    TerrainOperation Operation = TerrainOperation.Excavate, Double3? End = null,
+    Double3? PlanePoint = null, Double3? PlaneNormal = null)
 {
     private const double InterpolationMargin = 3;
     public double InfluenceRadius => Radius + InterpolationMargin;
@@ -36,6 +38,12 @@ public readonly record struct TerrainEdit(Double3 Center, double Radius, int Rev
         double distanceSquared = DistanceSquared(point);
         if (distanceSquared >= InfluenceRadius * InfluenceRadius) return field;
         double distance = Math.Sqrt(distanceSquared);
+        if (Operation == TerrainOperation.Level && PlanePoint is { } plane && PlaneNormal is { } normal)
+        {
+            double blend = Math.Clamp((Radius - distance) / Math.Min(1.0, Radius * .5), 0, 1);
+            blend = blend * blend * (3 - 2 * blend);
+            return field + (Double3.Dot(point - plane, normal) - field) * blend;
+        }
         double brush = distance - Radius;
         double combined = Operation == TerrainOperation.Deposit ? Math.Min(field, brush) : Math.Max(field, -brush);
         // Fade the influence on field magnitude outside the brush. The brush's zero set is unchanged.
@@ -44,11 +52,13 @@ public readonly record struct TerrainEdit(Double3 Center, double Radius, int Rev
     }
 
     internal SerializableExcavation Serialize() =>
-        new(Center.X, Center.Y, Center.Z, Radius, Revision, Operation, End?.X, End?.Y, End?.Z);
+        new(Center.X, Center.Y, Center.Z, Radius, Revision, Operation, End?.X, End?.Y, End?.Z,
+            PlanePoint?.X, PlanePoint?.Y, PlanePoint?.Z, PlaneNormal?.X, PlaneNormal?.Y, PlaneNormal?.Z);
 }
 
 public readonly record struct TerrainSample(double Field, System.Numerics.Vector3 Color,
-    int? DepositRevision, int? Province, double? Resistance)
+    int? DepositRevision, int? Province, double? Resistance,
+    GeologicalProvinceFamily? ProvinceFamily, GeologicalMaterialType? Material, double StratumDepth)
 {
     public bool Solid => Field <= 0;
 }
@@ -64,13 +74,13 @@ public static class TerrainField
     public static double SampleAtAltitude(Planet planet, Double3 point, double altitude, ReadOnlySpan<TerrainEdit> edits) =>
         Apply(planet.DensityAtAltitude(point, altitude), point, edits);
 
-    public static LiquidReservoir? ProceduralReservoir(Planet planet, Double3 point)
+    public static PlanetLiquid? ProceduralLiquid(Planet planet, Double3 point)
     {
         var up = point.Unit;
         double height = point.Length;
-        if (planet.ReservoirAt(up) is not { } reservoir || height >= reservoir.Liquid.Radius ||
+        if (planet.LiquidAt(up) is not { } liquid || height >= liquid.Radius ||
             height < planet.Radius + planet.Height(up)) return null;
-        return reservoir;
+        return liquid;
     }
 
     public static Double3 Gradient(Planet planet, Double3 point, ReadOnlySpan<TerrainEdit> edits)

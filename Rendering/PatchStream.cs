@@ -7,6 +7,10 @@ internal static class PatchStream
 {
     public const double SurfaceDetailAltitude = 85;
     public const double SurfaceCameraTransitionAltitude = 10_000;
+    public const double SurfacePropDetailDistance = 220;
+    public const double SurfaceGrassDetailDistance = 50;
+    private const double MaximumPropPatchWidth = 180;
+    private const double MaximumGrassPatchWidth = 64;
     public const double SubdivisionDistance = 1.95;
     private const double NeighborOffset = 1e-5;
     private const double MinimumPatchWidth = 17;
@@ -17,9 +21,9 @@ internal static class PatchStream
     public static double OccludingRadius(Planet body) =>
         body.Radius - body.Relief * (body.Geology.HasValue ? 2.5 : 1.25) - Math.Min(body.Radius * .025, 8);
 
-    public static bool KeepResident(Planet body, Double3 eye, TileKey key, TerrainEdit[] edits, LiquidPatch liquid)
+    public static bool KeepResident(Planet body, Double3 eye, TileKey key, TerrainEdit[] edits)
     {
-        if (edits.Length == 0 && liquid.IsEmpty) return true;
+        if (edits.Length == 0) return true;
         var direction = key.Patch.Direction(.5, .5);
         if (Double3.Dot(direction, eye.Unit) >= -.35) return true;
         double inner = OccludingRadius(body);
@@ -35,7 +39,8 @@ internal static class PatchStream
         return PlanetVisibility.AboveHorizon(direction * centerRadius - eye, extent, eye.Length, -eye.Unit, inner);
     }
 
-    public static (TileKey Key, TerrainEdit[] Edits)[] Select(TerrainState terrain, PlanetCamera camera)
+    public static (TileKey Key, TerrainEdit[] Edits)[] Select(TerrainState terrain, PlanetCamera camera,
+        int maximumCameraLevel = int.MaxValue)
     {
         var body = terrain.Planet;
         var eye = camera.Eye;
@@ -45,9 +50,19 @@ internal static class PatchStream
         bool surfaceDetail = body.Profile.Solid &&
             (!camera.Orbit || camera.Descending || clearance < SurfaceDetailAltitude);
         bool nearVolume = surfaceDetail && (!camera.Descending || clearance < SurfaceDetailAltitude);
-        int finestLevel = LevelForWidth(MinimumPatchWidth);
-        int cameraLevel = LevelForWidth(Math.Max(MinimumPatchWidth, clearance * .1));
-        var edits = terrain.Snapshot(default, body.Radius * 4);
+        double minimumPatchWidth = body.Radius < 512 ?
+            Math.Max(MinimumPatchWidth, Math.Min(32, body.Radius * .5)) : MinimumPatchWidth;
+        double maximumGrassPatchWidth = body.Radius < 512 ?
+            Math.Max(MaximumGrassPatchWidth, body.Radius * .5) : MaximumGrassPatchWidth;
+        int desiredCameraLevel = LevelForWidth(Math.Max(minimumPatchWidth, clearance * .1));
+        int cameraLevel = Math.Min(maximumCameraLevel, desiredCameraLevel);
+        nearVolume &= cameraLevel == desiredCameraLevel;
+        // Small saved edits cannot affect orbital pixels, but forcing their finest
+        // volumetric meshes keeps an entire deep quadtree resident from orbit.
+        // Retain them in TerrainState and stream them in when their projected size
+        // becomes relevant. Long strokes use their full conservative bounds.
+        var edits = terrain.Snapshot(default, body.Radius * 4).Where(edit =>
+            (eye - edit.BoundsCenter).Length <= edit.BoundsRadius + Math.Max(1024, edit.BoundsRadius * 256)).ToArray();
         var leaves = new Dictionary<Patch, (TileKey Key, TerrainEdit[] Edits)>();
         for (int face = 0; face < 6; face++)
         {
@@ -114,12 +129,13 @@ internal static class PatchStream
                 Corner(-NeighborOffset, 1 + NeighborOffset, 4);
                 Corner(1 + NeighborOffset, 1 + NeighborOffset, 8);
             }
+            var renderEdits = localEdits.Where(edit => patch.Level >= EditLevel(edit)).ToArray();
             result[index++] = (key with
             {
                 EdgeStitches = new(left, right, bottom, top),
                 SurfaceEdges = new(shellLeft, shellRight, shellBottom, shellTop),
                 SurfaceCorners = shellCorners
-            }, localEdits);
+            }, renderEdits);
 
             void Edge(Double3 direction, ushort mask, ref ushort stitches, ref ushort shell)
             {
@@ -138,6 +154,8 @@ internal static class PatchStream
         int LevelForWidth(double width) =>
             Math.Max(3, (int)Math.Ceiling(Math.Log2(2 * body.Radius / width)));
 
+        int EditLevel(TerrainEdit edit) => LevelForWidth(Math.Max(MinimumPatchWidth, edit.Radius * 4));
+
         TileKey FindLeaf(Double3 direction, int level)
         {
             for (; level >= 0; level--)
@@ -153,8 +171,9 @@ internal static class PatchStream
             double arc = (eyeDirection - center.Unit).Length * body.Radius;
             double priority = surfaceDetail ? Math.Min(distance, arc + Math.Abs(eyeRadius - center.Length) * .3) : distance;
             bool nearSurface = surfaceDetail && arc < 20 + width * .72;
-            bool refineEdit = localEdits.Any(edit =>
-                patch.Level < Math.Min(finestLevel, LevelForWidth(Math.Max(MinimumPatchWidth, edit.Radius * 4))));
+            // The camera's coarse miniature-world budget must not determine edit resolution:
+            // a 90 m patch has cells several times wider than the normal terrain brush.
+            bool refineEdit = localEdits.Any(edit => patch.Level < Math.Min(maximumCameraLevel, EditLevel(edit)));
             if (refineEdit || patch.Level < cameraLevel && (patch.Level < 2 || nearSurface || priority < width * SubdivisionDistance))
             {
                 for (int child = 0; child < 4; child++)
@@ -165,9 +184,14 @@ internal static class PatchStream
                 return;
             }
 
-            bool volume = localEdits.Length > 0 || nearVolume && patch.Level >= cameraLevel && arc < 47;
-            int revision = localEdits.Length == 0 ? 0 : localEdits.Max(edit => edit.Revision);
-            leaves.Add(patch, (new(patch, volume, revision), localEdits));
+            var renderEdits = localEdits.Where(edit => patch.Level >= EditLevel(edit)).ToArray();
+            bool volume = renderEdits.Length > 0 || nearVolume && patch.Level >= cameraLevel && arc < 47;
+            bool props = surfaceDetail && width <= MaximumPropPatchWidth &&
+                priority < SurfacePropDetailDistance + width * .72;
+            bool grass = props && body.Class is (PlanetClass.Terran or PlanetClass.Ocean) &&
+                width <= maximumGrassPatchWidth && priority < SurfaceGrassDetailDistance + width * .72;
+            int revision = renderEdits.Length == 0 ? 0 : renderEdits.Max(edit => edit.Revision);
+            leaves.Add(patch, (new(patch, volume, revision, Props: props, Grass: grass), localEdits));
         }
     }
 

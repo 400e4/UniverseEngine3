@@ -23,6 +23,7 @@ The **Inspector** tab shows the selected planet's seed, class, radius, gravity, 
 | Space | Jump, hold to swim up, or hold to descend onto the centered target |
 | Hold left mouse | Excavate where the reticle points |
 | Hold T | Deposit terrain where the reticle points |
+| Hold Y | Level terrain to the surface plane where the stroke began |
 | Tab | Return to orbit or abort an approach with the sidebar closed |
 | Right mouse drag / arrow keys | Rotate the view around the planet in orbit |
 | R | Respawn at the landing site |
@@ -30,6 +31,8 @@ The **Inspector** tab shows the selected planet's seed, class, radius, gravity, 
 | Escape | Leave mouse-look for the browser, or dismiss the browser |
 
 Look down within a few metres of the ground and hold the left mouse button to dig. The starting heading points toward the nearby generated cave system. The onboard light illuminates surfaces in view.
+
+Hold Y while looking at a surface, then move the reticle to extend its initial slope as a platform or ramp. Release Y to choose a new plane. The level brush fills and cuts within its local reach; it does not track or consume soil.
 
 The seed selects the planet class as well as the terrain. Seed 12345 produces a rocky world, seed 73 an ocean world, and seed 22 an ice giant. Ocean worlds have a submerged seabed with a few small seeded islands and a dry starting point. Use `--class` to override the seed's class when testing a profile.
 
@@ -90,30 +93,29 @@ Pass a selected `PlanetGenerationParams` to `Planet.Create` to build terrain and
 | Project | Responsibility |
 | --- | --- |
 | Generation | Stellar system and body descriptors, queries, terrain profiles, seeded height and density fields, and atmospheres. |
-| Simulation | Persistent terrain edits, authoritative field queries, sparse hydraulic state, and conservative reservoir exchange. |
+| Simulation | Persistent terrain edits and authoritative field queries. |
 | Gameplay | First-person controller on radial gravity, fixed-step movement, jumping, swimming, and mining. |
-| Rendering | Cube-sphere quadtree, worker-built meshes, GPU buffers, Vulkan lighting, liquid surfaces, and the atmosphere. |
+| Rendering | Cube-sphere quadtree, worker-built meshes, GPU buffers, Vulkan lighting, the planetary sea surface, and the atmosphere. |
 | Desktop | Window, input, time stepping, and camera composition. |
 
 The standalone `Planet.Create` overload uses a body seed to select a profile and accepts overrides for class, radius and gravity. The `Planet` constructor also accepts custom profiles. Generation and gameplay work headlessly. Planet-local coordinates and tile origins use doubles, and the renderer converts offsets to camera-relative GPU floats with reverse-Z depth.
 
-Distant unmodified quadtree tiles use heightfield meshes. Nearby and modified tiles sample the same implicit field used by collision. Sphere and capsule brushes support excavation and deposition. The volumetric mesher conforms to shared 2:1 boundaries and retains modified terrain through camera transitions. Workers build terrain and liquid from one snapshot, and the renderer publishes the replacement meshes together.
+Distant unmodified quadtree tiles use heightfield meshes. Nearby and modified tiles sample the same implicit field used by collision. Sphere and capsule brushes support excavation and deposition. The volumetric mesher conforms to shared 2:1 boundaries and retains modified terrain through camera transitions. Workers build edited terrain meshes from immutable edit snapshots.
 
-Procedural sea, lake, and river surfaces supply nearby hydraulically connected cells. The local grid moves water through open faces under radial gravity and records exchanges with the procedural reservoirs. Terrain edits and trapped liquid persist in the world save. The Inspector shows hydraulic state, reservoir exchange, mesh streaming, and memory usage.
+New worlds use terrain version 9: seeded rock outcrops are part of the terrain height and density field, so they participate in collision and terrain edits. Worlds with saved edits keep their recorded generator version; older versions retain their decorative stone props. Use `--no-session --terrain-v9` to preview the new generation without loading or changing a saved world.
+
+`--rock-preview` starts a standalone surface view near a strong outcrop and automatically disables session loading and saving. Add `--capture captures/rock.ppm` for a repeatable render, for example `dotnet run --project Desktop -c Release -- --seed 19 --rock-preview --capture captures/rock.ppm`.
+
+Water is a static planetary sea sphere at the profile's sea datum. Its visible surface is clipped against terrain, including terrain edits. Inland rivers, lakes, and local liquid flooding are not generated, and there is no water simulation; digging below sea level does not create water. Ocean surfaces still support swimming and underwater rendering.
 
 ```powershell
 dotnet run --project Desktop -c Release -- --verify-terrain
-dotnet run --project Desktop -c Release -- --verify-hydrology
 New-Item -ItemType Directory -Force captures | Out-Null
-dotnet run --project Desktop -c Release -- --hydrology-scene open --frames 60 --capture captures/open-cave.ppm
-dotnet run --project Desktop -c Release -- --hydrology-scene trapped --terrain-slice captures/trapped-cave.json
 ```
-
-The [terrain and hydrology implementation log](docs/TERRAIN_HYDROLOGY_IMPLEMENTATION.md) contains the acceptance results, timing measurements and model limits.
 
 The player sweeps body probes against the editable density field. Collision is available headlessly and responds immediately to excavation. During descent the moving camera drives LOD selection, and the handoff to walking waits for nearby volumetric tiles.
 
-Edits are session-local and can reach approximately 31 m below the generated surface. Volumetric caves and excavation detail stream around the player. Liquid has a fixed datum and swimming response. Underwater views use analytic absorption and in-scattering, while the existing liquid surface mesh remains the boundary; this avoids a per-pixel raymarch or dense volume mesh. Lake shore meshes account for excavated ground, and connected excavations in oceans, lakes, and rivers receive edit-aware flooded geometry/state as affected terrain tiles rebuild. Gravity, palettes and terrain profiles are configurable for gameplay.
+Edits are session-local and can reach approximately 31 m below the generated surface. Volumetric caves and excavation detail stream around the player. Ocean water has a fixed datum and swimming response. Underwater views use analytic absorption and in-scattering, while the ocean sphere remains the boundary; this avoids a per-pixel raymarch or dense volume mesh. Gravity, palettes and terrain profiles are configurable for gameplay.
 
 ## Atmospheres
 
@@ -141,15 +143,7 @@ The [performance notes](docs/PERFORMANCE.md) explain the terrain, streaming, col
 
 ## Geomorphology
 
-Large solid worlds use a deterministic regional atlas for crustal provinces, uplift, impacts, erosion and surface drainage. Open **Geomorphology** in the Inspector for terrain contributions at the current location. The [v5 geomorphology notes](docs/GEOMORPHOLOGY.md) cover the regional atlas. The [v6 hydrology notes](docs/HYDROLOGY.md) describe lakes, rivers, methane, local landforms and matched Vulkan measurements.
-
-### Finding a river
-
-Open the sidebar with **F1** and choose **Find river**. The view centers on a dry bank near a river. Hold **Space** to land there. The button appears on worlds with active inland drainage.
-
-```powershell
-dotnet run --project Desktop -c Release -- --seed 19 --atmosphere-reference Earth --terrain-v6 --river
-```
+Large solid worlds use a deterministic regional atlas for crustal provinces, uplift, impacts, erosion and surface shaping. Drainage and river-channel carving have been removed. Open **Geomorphology** in the Inspector for terrain contributions at the current location. The [geomorphology notes](docs/GEOMORPHOLOGY.md) cover the regional atlas and the ocean-only water model.
 
 ## Verification
 

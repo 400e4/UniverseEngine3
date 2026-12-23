@@ -16,6 +16,23 @@ internal static partial class Verify
 
     private static void VerifyTerrainContinuity()
     {
+        foreach (var operation in new[] { TerrainOperation.Excavate, TerrainOperation.Deposit })
+        {
+            var miniature = Planet.Create(new(19, 0), 19, 180, classOverride: PlanetClass.Terran);
+            var edited = new TerrainState(miniature);
+            var spot = miniature.Surface(miniature.Landing.Unit);
+            edited.Edit(operation, spot, operation == TerrainOperation.Excavate ? 1.8 : 1.1);
+            var camera = new PlanetCamera(spot + spot.Unit * 3, miniature.Heading, spot.Unit, false, 0);
+            var tiles = PatchStream.Select(edited, camera);
+            var affected = tiles.Where(tile => tile.Edits.Length > 0).ToArray();
+            Require(affected.Length > 0 && affected.All(tile => tile.Key.Volume &&
+                tile.Key.Patch.Width * miniature.Radius <= 17.001),
+                "miniature dig and deposit use brush-scale volumetric patches");
+            Require(affected.Any(tile => PlanetMesh.Build(miniature, tile.Key, tile.Edits).Vertices.Any(vertex =>
+                vertex.Surface.W == 0 && (tile.Key.Patch.Origin(miniature) +
+                    new Double3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z) - spot).Length < 3)),
+                "miniature edited terrain has visible geometry near the brush");
+        }
         var body = Planet.Create(new(19, 0), 19, 6_371_000, classOverride: PlanetClass.Airless,
             terrainVersion: Planet.LegacyTerrainVersion);
         var terrain = new TerrainState(body);
@@ -34,13 +51,22 @@ internal static partial class Verify
         var faceEdit = terrain.Edit(TerrainOperation.Excavate, body.Surface(edge) - edge * .8, 2);
         double faceError = Compare(new(faceA, true, 2), new(faceB, true, 2), faceEdit, 1);
         var before = terrain.Sample(point);
+        var nearEditCamera = new PlanetCamera(point + up * 300, body.Heading, up, true, 0, Descending: true);
+        var intermediate = PatchStream.Select(terrain, nearEditCamera, fineLevel - 2);
+        Require(intermediate.Max(tile => tile.Key.Patch.Level) <= fineLevel - 2 &&
+            intermediate.All(tile => tile.Edits.All(item => item.Revision != edit.Revision)),
+            "saved edits respect intermediate LOD and wait for brush-scale meshes");
         foreach (double clearance in new[] { 2, 300, 30_000_000, 2 })
         {
             var selection = PatchStream.Select(terrain,
                 new(point + up * clearance, body.Heading, up, clearance > 2, 0, Descending: true));
             var atEdit = selection.Single(tile => Patch.AtDirection(up, tile.Key.Patch.Level) == tile.Key.Patch);
-            Require(atEdit.Key.Volume && atEdit.Edits.Any(item => item.Revision == edit.Revision),
-                "edited volumetric tile stays selected across camera altitude changes");
+            if (clearance < 1000)
+                Require(atEdit.Key.Volume && atEdit.Edits.Any(item => item.Revision == edit.Revision),
+                    "edited volumetric tile returns when the camera approaches");
+            else
+                Require(atEdit.Edits.All(item => item.Revision != edit.Revision),
+                    "small edits do not force deep volumetric meshes from orbit");
             Require(terrain.Sample(point) == before, "camera selection does not change the edited field");
         }
 

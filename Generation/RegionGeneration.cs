@@ -12,14 +12,14 @@ public enum RegionBiome
     Coastal,
     Ice,
     Volcanic,
-    Crystal
+    Barren
 }
 
 public enum RegionFeatureKind
 {
     Cave,
     Ruin,
-    CrystalField,
+    StoneField,
     MineralDeposit,
     Landmark
 }
@@ -103,9 +103,9 @@ public static class RegionCatalog
 
     private static RegionBiome BiomeFor(PlanetProfile profile, double roll)
     {
-        if (!profile.Solid) return RegionBiome.Crystal;
+        if (!profile.Solid) return RegionBiome.Barren;
         if (profile.SeaLevel is double sea && sea >= 0 && roll < .45) return RegionBiome.Coastal;
-        return profile.Low.Y > profile.High.Y ? RegionBiome.Crystal :
+        return profile.Low.Y > profile.High.Y ? RegionBiome.Barren :
             profile.Low.X > .65f ? RegionBiome.Volcanic :
             profile.Low.Z > .45f ? RegionBiome.Ice :
             roll switch

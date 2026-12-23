@@ -7,11 +7,10 @@ internal static class GeomorphologyMaps
     public static void Write(Planet body, string folder)
     {
         if (!body.Geology.HasValue)
-            throw new ArgumentException("Geomorphology maps require a solid v5 world with a radius above 8,192 m.");
+            throw new ArgumentException("Geomorphology maps require a solid world with a radius above 8,192 m.");
 
         const int width = 768, height = 384;
         var samples = new GeomorphologySample[width * height];
-        var inland = new Vector3[width * height];
         for (int y = 0; y < height; y++)
         {
             double latitude = Math.PI * (.5 - (y + .5) / height);
@@ -23,41 +22,6 @@ internal static class GeomorphologyMaps
                 var up = new Double3(cosLat * cosLon, sinLat, cosLat * sinLon);
                 var sample = body.InspectGeomorphology(up)!.Value;
                 samples[y * width + x] = sample;
-                if (body.LiquidAt(up) is { Landform: LiquidLandform.Lake } lake &&
-                    lake.Radius - body.Radius > sample.Elevation)
-                    inland[y * width + x] = RiverColor(lake.Species, 75, 0);
-            }
-        }
-
-        var runoff = new Vector3[width * height];
-        foreach (var (start, end, liquid, flow, ice) in body.RunoffSegments())
-        {
-            var color = RiverColor(liquid, flow, ice);
-            // Sample the same great-circle path as the channel field, including the longitude wrap.
-            int steps = Math.Max(24, (int)((end - start).Length * width * 8));
-            for (int i = 0; i <= steps; i++)
-            {
-                var up = Double3.Lerp(start, end, (double)i / steps).Unit;
-                int x = (int)(width * (.5 + Math.Atan2(up.Z, up.X) / Math.Tau)) % width;
-                int y = Math.Clamp((int)(height * (.5 - Math.Asin(Math.Clamp(up.Y, -1, 1)) / Math.PI)), 0, height - 1);
-                runoff[y * width + x] = Vector3.Max(runoff[y * width + x], color);
-            }
-        }
-
-        if (body.Hydrology is { } hydro)
-        {
-            foreach (var reach in hydro.Reaches)
-            {
-                var color = RiverColor(reach.Liquid, 90, 0) * .70f;
-                for (int i = 0; i <= 96; i++)
-                {
-                    double t = i / 96d;
-                    var up = reach.Center(t);
-                    int x = (int)(width * (.5 + Math.Atan2(up.Z, up.X) / Math.Tau)) % width;
-                    int y = Math.Clamp((int)(height * (.5 - Math.Asin(Math.Clamp(up.Y, -1, 1)) / Math.PI)), 0, height - 1);
-                    inland[y * width + x] = Vector3.Max(inland[y * width + x],
-                        reach.Cascade && i == 48 ? Vector3.One : color);
-                }
             }
         }
 
@@ -67,16 +31,17 @@ internal static class GeomorphologyMaps
             ("base-elevation", s => Signed(s.BaseElevation, relief)),
             ("final-elevation", s => Signed(s.Elevation, relief)),
             ("provinces", s => Palette(s.Province)),
+            ("province-families", s => ProvinceFamilyPalette(s.ProvinceFamily)),
             ("uplift", s => Signed(s.Uplift, relief * .38)),
+            ("fluvial-relief", s => Tone(s.FluvialRelief / (relief * .18))),
+            ("meso-relief", s => Signed(s.MesoRelief, relief * .22)),
+            ("micro-relief", s => Signed(s.MicroRelief, relief * .075)),
             ("activity", s => Tone(body.Geology.Value.Activity * (.20 + .8 * Math.Clamp(
                 (Math.Abs(s.Uplift) + s.Volcanism) / (relief * .4), 0, 1)))),
             ("resistance", s => Tone((s.Resistance - .35) / 1.15)),
             ("ridges", s => Tone(s.Ridges / (relief * .42))),
             ("slope", s => Tone(Math.Atan(s.Slope) / (.25 * Math.PI))),
             ("curvature", s => Signed(s.Curvature, .014)),
-            ("drainage-direction", s => s.Downstream < 0 ? Vector3.Zero :
-                new Vector3(.5f) + .5f * s.DrainageDirection.Float),
-            ("accumulation", s => Tone(Math.Log(1 + s.Accumulation) / Math.Log(180))),
             ("erosion", s => Tone(s.Erosion / (relief * .13))),
             ("sediment", s => Tone(s.Sediment / (relief * .14))),
             ("glaciation", s => Tone(s.Glaciation)),
@@ -86,10 +51,7 @@ internal static class GeomorphologyMaps
         Directory.CreateDirectory(folder);
         foreach (var (name, color) in layers)
             WriteLayer(name, i => color(samples[i]));
-        WriteLayer("runoff", i => runoff[i]);
-        if (body.TerrainVersion >= Planet.InlandTerrainVersion) WriteLayer("inland-liquid", i => inland[i]);
-        int count = layers.Length + (body.TerrainVersion >= Planet.InlandTerrainVersion ? 2 : 1);
-        Console.WriteLine($"Wrote {count} geomorphology maps to {Path.GetFullPath(folder)}");
+        Console.WriteLine($"Wrote {layers.Length} geomorphology maps to {Path.GetFullPath(folder)}");
 
         void WriteLayer(string name, Func<int, Vector3> color)
         {
@@ -124,15 +86,18 @@ internal static class GeomorphologyMaps
         return new(.53f + .28f * (float)s, .53f + .28f * (float)c, .75f - .18f * (float)(s * c));
     }
 
-    private static Vector3 RiverColor(SurfaceLiquid liquid, double accumulation, double ice)
+    private static Vector3 ProvinceFamilyPalette(GeologicalProvinceFamily family) => family switch
     {
-        float flow = (float)Math.Clamp((Math.Log(1 + accumulation) - 1.1) / 3.7, .12, 1);
-        return flow * (liquid switch
-        {
-            SurfaceLiquid.Water => new Vector3(.28f, .73f, 1),
-            SurfaceLiquid.Methane => new Vector3(.96f, .71f, .31f),
-            _ when ice > .15 => new Vector3(.81f, .93f, 1),
-            _ => new Vector3(.63f, .48f, .37f)
-        });
-    }
+        GeologicalProvinceFamily.Craton => new(.48f, .48f, .50f),
+        GeologicalProvinceFamily.Orogenic => new(.78f, .38f, .20f),
+        GeologicalProvinceFamily.Volcanic => new(.95f, .18f, .10f),
+        GeologicalProvinceFamily.Impact => new(.58f, .65f, .76f),
+        GeologicalProvinceFamily.Extensional => new(.78f, .58f, .20f),
+        GeologicalProvinceFamily.Aeolian => new(.96f, .78f, .35f),
+        GeologicalProvinceFamily.Cryogenic => new(.55f, .82f, .95f),
+        GeologicalProvinceFamily.FluvialResidual => new(.28f, .55f, .78f),
+        GeologicalProvinceFamily.Sedimentary => new(.72f, .66f, .43f),
+        _ => Vector3.Zero
+    };
+
 }

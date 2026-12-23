@@ -1,218 +1,9 @@
 using System.Diagnostics;
 using Universe.Generation;
 using Universe.Rendering;
-using Universe.Simulation;
 
 internal static partial class Verify
 {
-    private static void VerifyInlandHydrology(Planet earth, Planet titan, Planet airless)
-    {
-        Require(airless.Hydrology is null && RiverView.Find(airless, airless.Landing) is null,
-            "vacuum has no active hydrology or river destination");
-        VerifySpillSaddle();
-        foreach (var (name, world, species, material) in new[]
-        {
-            ("Earth", earth, SurfaceLiquid.Water, 3f), ("Titan", titan, SurfaceLiquid.Methane, 4f)
-        })
-        {
-            var hydro = world.Hydrology!;
-            var destination = RiverView.Find(world, world.Landing);
-            Require(destination.HasValue && destination.Value.Species == species &&
-                RiverView.Find(world, world.Landing) == destination, $"{name} river finder is deterministic");
-            var riverView = destination!.Value;
-            var bank = world.Surface(riverView.Bank);
-            var camera = riverView.Orbit().Camera(world);
-            Require((camera.Eye.Unit - bank.Unit).Length * world.Radius < .01 &&
-                (world.LiquidAt(bank.Unit)?.Radius ?? 0) < bank.Length &&
-                world.LiquidAt(riverView.River) is { Landform: LiquidLandform.River or LiquidLandform.Cascade },
-                $"{name} river view aims at a dry bank next to an active river");
-            var closeCamera = riverView.Orbit(world, 19).Camera(world);
-            Require(Math.Abs(closeCamera.Eye.Length - bank.Length - 19) < .001,
-                $"{name} river preview supports a precise close clearance");
-            var lakes = hydro.Basins.Where(lake => lake.Supply >= 2.8 && lake.Liquid == species).ToArray();
-            Require(lakes.Length > 0 && lakes.All(lake => lake.Level > lake.Minimum && lake.Level >= lake.SpillBed),
-                $"{name} lake levels reach their spill saddles");
-            var lakeSite = lakes.Where(lake => world.Height(lake.Center) < lake.Level - 5 &&
-                (species == SurfaceLiquid.Water || lake.Area <= 12) &&
-                world.LiquidAt(lake.Center) is { Landform: LiquidLandform.Lake }).MaxBy(lake => lake.Area);
-            var pool = world.LiquidAt(lakeSite.Center);
-            Require(pool is { Species: var liquid, Landform: LiquidLandform.Lake } && liquid == species &&
-                Math.Abs(pool.Value.Radius - world.Radius - lakeSite.Level) < 1e-7, $"{name} shared liquid query");
-            var walker = new Universe.Gameplay.Walker(new Universe.Simulation.TerrainState(world),
-                world.Surface(lakeSite.Center), Double3.Cross(lakeSite.Center, Double3.YAxis));
-            Require(walker.Swimming, $"{name} inland lake supports swimming");
-            var meshPatch = Patch.AtDirection(lakeSite.Center, 8);
-            var mesh = PlanetMesh.Build(world, new(meshPatch, false, 0), []);
-            Require(mesh.Vertices.Any(vertex => vertex.Surface.W == material), $"{name} inland lake reaches render mesh");
-            VerifyFloodedTerrainEdit(world, lakeSite.Center, species, material, $"{name} lake");
-
-            var reaches = hydro.Reaches.Where(reach => reach.Liquid == species).ToArray();
-            Require(reaches.Length > 0 && reaches.All(reach => reach.StartLevel >= reach.EndLevel),
-                $"{name} liquid never climbs along its modeled profile");
-            if (species == SurfaceLiquid.Water)
-            {
-                double lateralWidths = reaches.Where(reach => !reach.Delta && reach.Sinuosity > 3)
-                    .Select(reach => Enumerable.Range(1, 63).Max(sample =>
-                    {
-                        double t = sample / 64d;
-                        var chord = Double3.Lerp(reach.Start, reach.End, t).Unit;
-                        return Math.Abs(Double3.Dot(reach.Center(t) - chord, reach.Across)) / reach.Width;
-                    })).DefaultIfEmpty(0).Max();
-                Require(lateralWidths > 1.2 &&
-                    reaches.All(reach => (reach.Center(0) - reach.Start).Length < 1e-10 &&
-                        (reach.Center(1) - reach.End).Length < 1e-10),
-                    "river meanders visibly while remaining continuous at reach endpoints");
-                var bend = reaches.Where(reach => !reach.Delta).MaxBy(reach =>
-                {
-                    var chord = Double3.Lerp(reach.Start,reach.End,.5).Unit;
-                    return Math.Abs(Double3.Dot(reach.Center(.5) - chord,reach.Across)) / reach.Width;
-                });
-                var straight = Double3.Lerp(bend.Start,bend.End,.5).Unit;
-                var curved = bend.Center(.5);
-                double curvedHeight = world.Height(curved), straightHeight = world.Height(straight);
-                Require(curvedHeight < bend.Level(.5) - .15 &&
-                    world.LiquidAt(curved) is { Landform: LiquidLandform.River or LiquidLandform.Cascade } &&
-                    world.LiquidAt(straight) is not { Landform: LiquidLandform.River or LiquidLandform.Cascade },
-                    $"river bed follows the meandering water instead of the straight drainage chord " +
-                    $"(curved {curvedHeight:F2}, water {bend.Level(.5):F2}, chord {straightHeight:F2}, " +
-                    $"offset {lateralWidths:F2} widths, bends {bend.Bends:F1})");
-            }
-            var channel = reaches.Where(reach => !reach.Delta && !reach.Cascade &&
-                world.LiquidAt(reach.Center(.5)) is { Landform: LiquidLandform.Cascade or LiquidLandform.River })
-                .MaxBy(reach => reach.Depth);
-            if (species == SurfaceLiquid.Water)
-                Require(reaches.Any(reach => reach.Cascade && reach.Level(.5 - reach.StepWidth) -
-                    reach.Level(.5 + reach.StepWidth) >= reach.Drop &&
-                    reach.Level(0) >= reach.Level(.5) && reach.Level(.5) >= reach.Level(1)) &&
-                    reaches.Any(reach => reach.Delta), "cascades spend local head and deltas reach the ocean");
-            var mid = channel.Center(.5);
-            Require(world.Height(mid) < channel.Level(.5) - .15, $"{name} river carves ground below its liquid surface");
-            double bankTangentStep = Math.Clamp(1 / Math.Max(1, channel.Bends * 32), 1e-6, .02);
-            var bankTangent = channel.Center(.5 + bankTangentStep) -
-                channel.Center(.5 - bankTangentStep);
-            var bankAcross = Double3.Cross(mid,bankTangent).Unit;
-            if (Double3.Dot(bankAcross,channel.Across) < 0) bankAcross = -bankAcross;
-            double bankWidth = channel.HalfWidth(.5);
-            var leftDirection = (mid + bankAcross * bankWidth).Unit;
-            var rightDirection = (mid - bankAcross * bankWidth).Unit;
-            double leftBank = world.Height(leftDirection);
-            double rightBank = world.Height(rightDirection);
-            var leftCoordinate = PlanetHydrology.Coordinates(channel,leftDirection);
-            var rightCoordinate = PlanetHydrology.Coordinates(channel,rightDirection);
-            Require(Math.Abs(leftBank - channel.Level(.5)) < .25 &&
-                Math.Abs(rightBank - channel.Level(.5)) < .25,
-                $"{name} river surface meets both carved banks without a floating edge " +
-                $"bank offsets {leftBank - channel.Level(.5):F2}/{rightBank - channel.Level(.5):F2} m, " +
-                $"coordinates {leftCoordinate.T:F4}/{leftCoordinate.Distance * world.Radius:F1} m, " +
-                $"{rightCoordinate.T:F4}/{rightCoordinate.Distance * world.Radius:F1} m, " +
-                $"width {bankWidth * world.Radius:F1} m, reach width {channel.Width * world.Radius:F1} m, " +
-                $"bends {channel.Bends:F1}, depth {channel.Depth:F1} m)");
-            meshPatch = Patch.AtDirection(mid, 8);
-            mesh = PlanetMesh.Build(world, new(meshPatch, false, 0), []);
-            Require(mesh.Vertices.Any(vertex => vertex.Surface.W == material ||
-                species == SurfaceLiquid.Water && vertex.Surface.W == 5), $"{name} river reaches render mesh");
-            var riverDepths = mesh.Vertices.Where(vertex => vertex.Surface.W is 3 or 4 or 5)
-                .Select(vertex => vertex.LiquidDepth).ToArray();
-            Require(riverDepths.Length > 0 && riverDepths.Min() < .25 &&
-                riverDepths.Max() > Math.Min(1, channel.Depth * .25),
-                $"{name} river mesh carries shallow-bank and deeper-center depth data " +
-                $"(depth range {riverDepths.DefaultIfEmpty().Min():F2}-{riverDepths.DefaultIfEmpty().Max():F2} m)");
-            VerifyFloodedTerrainEdit(world, mid, species, material, $"{name} river");
-            Console.WriteLine(FormattableString.Invariant(
-                $"{name}: {lakes.Length} lakes, {reaches.Length} reaches, {reaches.Count(r => r.Cascade)} cascades, {reaches.Count(r => r.Delta)} deltas"));
-            PrintSite($"{name} lake", lakeSite.Center, lakeSite.Level);
-            var east = Double3.Cross(lakeSite.Center, Double3.YAxis).Unit;
-            var north = Double3.Cross(east, lakeSite.Center);
-            var shore = lakeSite.Center;
-            int shortest = 181;
-            for (int heading = 0; heading < 16; heading++)
-            {
-                double angle = heading * Math.Tau / 16;
-                var tangent = east * Math.Cos(angle) + north * Math.Sin(angle);
-                for (int distance = 1; distance < shortest; distance++)
-                {
-                    var candidate = (lakeSite.Center + tangent * (distance * 2500 / world.Radius)).Unit;
-                    var liquidAt = world.LiquidAt(candidate);
-                    if (liquidAt is { Landform: LiquidLandform.Lake } &&
-                        Math.Abs(liquidAt.Value.Radius - world.Radius - lakeSite.Level) < .1 &&
-                        liquidAt.Value.Radius > world.Radius + world.Height(candidate)) continue;
-                    shortest = distance;
-                    shore = candidate;
-                    break;
-                }
-
-            }
-            PrintSite($"{name} shore", shore, world.Height(shore));
-            PrintSite($"{name} river", mid, channel.Level(.5));
-        }
-
-        static void VerifyFloodedTerrainEdit(Planet world, Double3 direction, SurfaceLiquid species, float material, string label)
-        {
-            var terrain = new TerrainState(world);
-            var ground = world.Surface(direction);
-            var insideExcavation = ground - direction*.1;
-            Require(terrain.LiquidAt(insideExcavation) is null, $"{label} edit starts dry inside solid ground");
-            terrain.Restore([new SerializableExcavation(ground.X,ground.Y,ground.Z,1.8,1)]);
-            terrain.AdvanceLiquid(4);
-            var edits = terrain.Snapshot(ground,8);
-            var saved = terrain.SaveLiquid()!;
-            Require(saved.Reservoirs.Any(exchange => exchange.Reservoir.Species == species && exchange.Net > 0) &&
-                saved.Cells.Any(cell => cell.Species == species && cell.Volume > .02 && cell.Id.Center.Length < ground.Length),
-                $"{label} excavation receives liquid from the regional reservoir");
-            var patch = Patch.AtDirection(direction,20);
-            var snapshot = terrain.Capture();
-            var mesh = PlanetMesh.Build(world,new(patch,true,terrain.Revision),edits,
-                new(snapshot.Liquids, snapshot.Liquids.Cells.ToArray()));
-            Require(mesh.Vertices.Any(vertex => vertex.Surface.W == material ||
-                vertex.Surface.W == (species == SurfaceLiquid.Water ? 6 : 7) ||
-                species == SurfaceLiquid.Water && vertex.Surface.W == 5),
-                $"{label} water remains in the rebuilt edited terrain mesh");
-            Require(Math.Abs(terrain.Hydraulics.Inspect().ConservationError) < 1e-8,
-                $"{label} exchange preserves volume");
-        }
-
-        static void PrintSite(string label, Double3 up, double level) => Console.WriteLine(FormattableString.Invariant(
-            $"{label}: {Math.Asin(up.Y) * 180 / Math.PI:F8},{Math.Atan2(up.Z, up.X) * 180 / Math.PI:F8}, datum {level:F2} m"));
-    }
-
-    private static void VerifySpillSaddle()
-    {
-        const int side = Geomorphology.Divisions + 1;
-        var ids = new Dictionary<Double3, int>();
-        var nodes = new List<DrainageVertex>();
-        var faces = new int[6 * side * side];
-        for (int face = 0; face < 6; face++)
-        for (int y = 0; y < side; y++)
-        for (int x = 0; x < side; x++)
-        {
-            var point = CubeSphere.Point(face, (x - 32) / 32d, (y - 32) / 32d);
-            if (!ids.TryGetValue(point, out int id))
-            {
-                id = nodes.Count;
-                ids.Add(point, id);
-                float bed = (face, x, y) switch
-                {
-                    (0, 32, 32) => 0,
-                    (0, 32, 31 or 33) or (0, 31, 32) => 1,
-                    (0, 33, 32) => 3,
-                    (0, 34, 32) => 7,
-                    (0, 35, 32) => 2,
-                    (0, 36, 32) => 1,
-                    (0, 37, 32) => -2,
-                    _ => 40
-                };
-                nodes.Add(new(point.Unit, bed, SurfaceLiquid.Water, bed < 10 ? 1 : 0));
-            }
-            faces[(face * side + y) * side + x] = id;
-        }
-        var atlas = new PlanetHydrology(faces, nodes.ToArray(), 90_000, 200, -1);
-        int lake = atlas.LakeAt(Double3.XAxis);
-        Require(lake >= 0 && atlas.Basins[lake].Level == 7 && atlas.Basins[lake].SpillBed == 7,
-            "synthetic lake uses its first outlet saddle, not the floor or the enclosing ring");
-        Require(atlas.LakeAt(CubeSphere.Point(0, 3 / 32d, 0).Unit) < 0,
-            "a downhill stream beyond the saddle stays outside the lake");
-    }
-
     private static void VerifyGeomorphology()
     {
         const double radius = 6_371_000;
@@ -242,12 +33,25 @@ internal static partial class Verify
 
         Require(young.Geology!.Value.Activity > old.Geology!.Value.Activity &&
             tidal.Geology!.Value.Activity > normal.Geology!.Value.Activity, "cooling and tidal activity response");
+        Require(normal.Geology!.Value.Profile.CrustalStrength > 0 &&
+            normal.Geology!.Value.Profile.HistoricalWater >= 0 &&
+            normal.Geology!.Value.Profile.CryogenicActivity >= 0,
+            "geological profile exposes derived process potentials");
+        Require(normal.Geology!.Value.History.Length == 3 &&
+            normal.Geology!.Value.History[0].EndAgeGyr > normal.Geology!.Value.History[1].EndAgeGyr &&
+            normal.Geology!.Value.History[2].EndAgeGyr == 0,
+            "planet exposes an accumulated three-era geological history");
+        Require(young.Geology!.Value.History[0].DominantFamily == GeologicalProvinceFamily.Volcanic &&
+            old.Geology!.Value.History[0].DominantFamily == GeologicalProvinceFamily.Sedimentary,
+            "planet age changes reconstructed early geologic events");
         Require(airless.Geology!.Value.WindPotential == 0 &&
             denseArid.Geology!.Value.WindPotential > thin.Geology!.Value.WindPotential, "wind requires air density");
+        Require(normal.Geology!.Value.Profile.FluvialErosion > dry.Geology!.Value.Profile.FluvialErosion,
+            "historical water inventory drives fluvial erosion potential");
         Require(locked.InspectGeomorphology(Double3.XAxis)!.Value.Temperature -
             locked.InspectGeomorphology(-Double3.XAxis)!.Value.Temperature > 40, "locked day/night thermal contrast");
         Require(titan.InspectGeomorphology(Double3.XAxis)!.Value.Liquid == SurfaceLiquid.Methane,
-            "Titan conditions permit methane flow");
+            "Titan conditions retain their climate estimate without generating inland water");
 
         var sites = Enumerable.Range(0, 3072).Select(i =>
         {
@@ -257,21 +61,100 @@ internal static partial class Verify
             return new Double3(r * Math.Cos(angle), y, r * Math.Sin(angle));
         }).ToArray();
         Require(sites.All(site => normal.Height(site) == repeated.Height(site)), "geomorphology random access repeatability");
+        var nearPatch = Patch.AtDirection(normal.Landing.Unit, 17);
+        var nearMesh = PlanetMesh.Build(normal, new(nearPatch, false, 0), []);
+        var nearFacetTints = Enumerable.Range(0, nearMesh.Vertices.Length / 3)
+            .Select(i => nearMesh.Vertices[i * 3])
+            .Where(vertex => vertex.Surface.W == 0)
+            .Select(vertex => vertex.FacetTint)
+            .ToArray();
+        Require(nearFacetTints.Length > 20 && nearFacetTints.Max() - nearFacetTints.Min() > .025f,
+            "near-ground triangles retain stable visible facet shading");
+        Require(System.Runtime.InteropServices.Marshal.SizeOf<Vertex>() == 48,
+            "terrain vertex fields match the shader's 48-byte input layout");
+        Require(Enumerable.Range(0, nearMesh.Vertices.Length / 3).All(i =>
+            nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 1].FacetTint &&
+            nearMesh.Vertices[i * 3].FacetTint == nearMesh.Vertices[i * 3 + 2].FacetTint),
+            "facet tint is constant per generated triangle");
+        double surfaceParityError = nearMesh.Vertices.Where(vertex => vertex.Surface.W == 0)
+            .Select(vertex => nearMesh.Origin + new Double3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z))
+            .Max(point => Math.Abs(point.Length - normal.Radius - normal.Height(point.Unit)));
+        Require(surfaceParityError < .01, "rendered surface vertices match the authoritative CPU terrain field");
+        var nearFacetAngles = Enumerable.Range(0, nearMesh.Vertices.Length / 3)
+            .Select(i => nearMesh.Vertices[i * 3])
+            .Where(vertex => vertex.Surface.W == 0)
+            .Select(vertex =>
+            {
+                var point = nearMesh.Origin + new Double3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z);
+                var radial = point.Unit.Float;
+                var normal = System.Numerics.Vector3.Normalize(vertex.Normal);
+                return Math.Acos(Math.Clamp(System.Numerics.Vector3.Dot(normal, radial), -1, 1));
+            })
+            .ToArray();
+        Require(nearFacetAngles.Max() > .04,
+            "near-ground terrain triangles use stylized shading normals");
+        var legacyRockWorld = new Planet(earth.Id, earth.Seed, radius, earth.Profile, 9.81,
+            PlanetClass.Terran, inputs, Planet.PreviousGeneratorVersion);
+        var parentRockMesh = PlanetMesh.Build(legacyRockWorld, new(nearPatch, false, 0, Props: true), []);
+        var repeatedRockMesh = PlanetMesh.Build(legacyRockWorld, new(nearPatch, false, 0, Props: true), []);
+        var childRockPoints = Enumerable.Range(0, 4)
+            .SelectMany(index => RockPoints(PlanetMesh.Build(legacyRockWorld,
+                new(nearPatch.Child(index), false, 0, Props: true), [])))
+            .ToArray();
+        var parentRockPoints = RockPoints(parentRockMesh);
+        Require(parentRockPoints.Length > 0 &&
+            parentRockMesh.Vertices.SequenceEqual(repeatedRockMesh.Vertices),
+            "procedural stones are deterministic from the planet seed");
+        Require(parentRockPoints.Length == childRockPoints.Length &&
+            parentRockPoints.All(point => childRockPoints.Min(other => (point - other).Length) < .01),
+            "seeded rocks retain identical positions across terrain LOD changes");
+        var grassPatch = Patch.AtDirection(normal.Landing.Unit, 17);
+        var grassMesh = PlanetMesh.Build(normal, new(grassPatch, false, 0, Props: true, Grass: true), []);
+        var repeatedGrassMesh = PlanetMesh.Build(normal, new(grassPatch, false, 0, Props: true, Grass: true), []);
+        int greenGrassVertices = grassMesh.Vertices.Count(vertex => vertex.Surface.W == 2 &&
+            vertex.Surface.Y > vertex.Surface.X * 1.35f && vertex.Surface.Y > vertex.Surface.Z * 1.3f);
+        Require(greenGrassVertices > 100 && grassMesh.Vertices.Length < 100_000 &&
+            grassMesh.Vertices.SequenceEqual(repeatedGrassMesh.Vertices),
+            "seeded grass generates repeatable meadow geometry within the per-tile vertex budget");
+        double[] probeDepths = [0, 5, 20, 45];
+        var strata = probeDepths.Select(depth => normal.StratumAt(Double3.XAxis, depth)).ToArray();
+        Require(Enumerable.Range(0, strata.Length).All(index =>
+            strata[index].TopDepth <= probeDepths[index] && strata[index].BottomDepth > probeDepths[index]) &&
+            strata.Select(stratum => stratum.Material).Distinct().Count() >= 2,
+            "deterministic depth layers expose distinct geological materials");
+        var materialTerrain = new Universe.Simulation.TerrainState(normal);
+        var materialPoint = Double3.XAxis * (normal.Radius + normal.Height(Double3.XAxis) - 20);
+        Require(materialTerrain.Inspect(materialPoint).Material ==
+            normal.StratumAt(Double3.XAxis, 20).Material,
+            "excavation material query matches the volumetric stratigraphy field");
+        Require(materialTerrain.Inspect(materialPoint).Resistance ==
+            normal.StratumAt(Double3.XAxis, 20).Resistance,
+            "excavation resistance query matches the active rock layer");
         double PeakRidges(Planet body) => sites.Max(site => body.InspectGeomorphology(site)!.Value.Ridges);
         Require(PeakRidges(high) < PeakRidges(low), "gravity changes structural support");
         Require(sites.All(site => dry.InspectGeomorphology(site)!.Value.Liquid == SurfaceLiquid.None &&
-            thin.InspectGeomorphology(site)!.Value.Liquid == SurfaceLiquid.None), "water requires inventory and pressure");
+            thin.InspectGeomorphology(site)!.Value.Liquid == SurfaceLiquid.None), "surface liquids require inventory and pressure");
         Require(sites.Average(site => frozen.InspectGeomorphology(site)!.Value.Glaciation) >
             sites.Average(site => normal.InspectGeomorphology(site)!.Value.Glaciation), "cold volatile terrain glaciates");
         Require(sites.Average(site => Math.Abs(airless.InspectGeomorphology(site)!.Value.Impact)) >
             sites.Average(site => Math.Abs(normal.InspectGeomorphology(site)!.Value.Impact)), "shielding and preservation");
+        Require(sites.All(site => Math.Abs(normal.InspectGeomorphology(site)!.Value.MesoRelief) >= 0 &&
+            Math.Abs(normal.InspectGeomorphology(site)!.Value.MicroRelief) >= 0 &&
+            normal.InspectGeomorphology(site)!.Value.FluvialRelief >= 0),
+            "multiscale and residual-fluvial fields are exposed");
+        Require(sites.Any(site => normal.InspectGeomorphology(site)!.Value.FluvialRelief > 0),
+            "wet-history terrain develops deterministic drainage cuts");
+        Require(Enum.IsDefined(normal.InferGeologicalMaterial(Double3.XAxis, 30)),
+            "deep geology samples expose an inferred material");
 
-        var channels = normal.RunoffSegments().ToArray();
-        var nonRiverChannels = channels.Where(channel => channel.Flow < 5.5 ||
-            channel.Liquid is not (SurfaceLiquid.Water or SurfaceLiquid.Methane)).ToArray();
-        Require(channels.Length > 0 && nonRiverChannels.Length > 0 && nonRiverChannels.All(channel =>
-            normal.InspectChannelIncision((channel.Start + channel.End).Unit) > 0),
-            "non-river runoff channels retain their geomorphic incision");
+        var oceanTerrain = new Universe.Simulation.TerrainState(ocean);
+        Require(ocean.LiquidAt(Double3.XAxis) is { Landform: LiquidLandform.Sea } &&
+            oceanTerrain.LiquidAt(ocean.Surface(Double3.XAxis) - Double3.XAxis * .1) is null,
+            "planetary water is only a terrain-clipped sea sphere");
+        Require(new Universe.Simulation.TerrainState(airless)
+            .LiquidAt(airless.Surface(Double3.XAxis) + Double3.XAxis) is null,
+            "airless planets have no generated inland liquid");
+
         double seamGap = 0;
         foreach (int face in Enumerable.Range(0, 6))
         foreach (double edge in new[] { -1d, 1d })
@@ -294,34 +177,16 @@ internal static partial class Verify
             ("Locked", locked), ("Methane", titan), ("Ocean", ocean)
         })
         {
-            var edges = body.DrainageEdges().ToArray();
-            Require(edges.All(e => e.From > e.To && e.NextFlow >= e.Flow), $"{name} drainage order and accumulation");
-            Require(edges.Any(e => e.CrossesFace), $"{name} cross-face drainage");
             var terrain = sites.Select(site => body.InspectGeomorphology(site)!.Value).ToArray();
             var heights = terrain.Select(site => site.Elevation).Order().ToArray();
             var slopes = terrain.Select(site => Math.Atan(site.Slope) * 180 / Math.PI).Order().ToArray();
             Console.WriteLine(
                 $"{name,-12} elevation p5/p95 {heights[153]:F0}/{heights[2918]:F0} m, slope p95 {slopes[2918]:F1}°, " +
                 $"ridge/volcano/impact/ice {terrain.Count(s => s.Ridges > 100)}/{terrain.Count(s => s.Volcanism > 100)}/" +
-                $"{terrain.Count(s => Math.Abs(s.Impact) > 100)}/{terrain.Count(s => s.Glaciation > .3)}, " +
-                $"liquid samples {terrain.Count(s => s.Liquid != SurfaceLiquid.None)}, routed edges {edges.Length}");
+                $"{terrain.Count(s => Math.Abs(s.Impact) > 100)}/{terrain.Count(s => s.Glaciation > .3)}");
         }
-        Require(normal.DrainageEdges().Any(e => e.Flow > 15) && titan.DrainageEdges().Any(e => e.Flow > 15),
-            "water and methane runoff form tributaries");
 
-        var iceV5 = new Planet(earth.Id, earth.Seed, radius, earth.Profile, earth.Gravity,
-            PlanetClass.Terran, inputs with { Temperature = 215 }, Planet.RegionalTerrainVersion);
-        var glacialCut = frozen.RunoffSegments().Select(segment => (segment.Start + segment.End).Unit)
-            .Max(site => iceV5.Height(site) - frozen.Height(site));
-        Require(glacialCut > 15, "glacial corridors deepen the same-seed cold terrain");
-
-        var aridV5 = new Planet(earth.Id, earth.Seed, radius, denseArid.Profile, earth.Gravity,
-            PlanetClass.Terran, inputs with { Temperature = 445, VolatileFraction = .002 }, Planet.RegionalTerrainVersion);
-        Require(sites.Any(site => Math.Abs(denseArid.Height(site) - aridV5.Height(site)) > 3),
-            "dunes and escarpments alter the same-seed arid terrain");
-
-        foreach (var (name, type, atmosphere) in new[]
-        {
+        foreach (var (name, type, atmosphere) in new[] {
             ("Glacial", PlanetClass.Ice, AtmosphereReference.Mars),
             ("Aeolian", PlanetClass.Desert, AtmosphereReference.Venus)
         })
@@ -329,9 +194,7 @@ internal static partial class Verify
             var current = Planet.Create(earth.Id, earth.Seed, classOverride: type, atmosphereReference: atmosphere);
             var previous = Planet.Create(earth.Id, earth.Seed, classOverride: type, atmosphereReference: atmosphere,
                 terrainVersion: Planet.RegionalTerrainVersion);
-            var candidates = name == "Glacial" ? current.RunoffSegments().Select(s => (s.Start + s.End).Unit) : sites;
-            var site = candidates.Where(up => current.Surface(up).Length > (current.LiquidRadius ?? 0) + 20)
-                .MaxBy(up => Math.Abs(previous.Height(up) - current.Height(up)));
+            var site = sites.MaxBy(up => Math.Abs(previous.Height(up) - current.Height(up)));
             Console.WriteLine(FormattableString.Invariant(
                 $"{name} site: {Math.Asin(site.Y) * 180 / Math.PI:F8},{Math.Atan2(site.Z, site.X) * 180 / Math.PI:F8}, datum {Math.Max(previous.Height(site), current.Height(site)):F2} m"));
         }
@@ -344,14 +207,14 @@ internal static partial class Verify
         var coast = sites.Where(site => Math.Abs(earth.Height(site) - (earth.LiquidRadius!.Value - earth.Radius)) < 350)
             .MaxBy(site => ReliefAt(earth, site, 220_000) + Math.Abs(earth.Height(site) - reference.Height(site)));
         Console.WriteLine(FormattableString.Invariant(
-            $"Regional site {Math.Asin(coast.Y)*180/Math.PI:F8},{Math.Atan2(coast.Z,coast.X)*180/Math.PI:F8}"));
+            $"Regional site {Math.Asin(coast.Y) * 180 / Math.PI:F8},{Math.Atan2(coast.Z, coast.X) * 180 / Math.PI:F8}"));
         foreach (double extent in new[] { 600, 140_000d })
             Console.WriteLine(FormattableString.Invariant(
                 $"Median peak-to-peak relief at {extent:F0} m: v4 {MedianRelief(reference, extent):F1} m, v{earth.TerrainVersion} {MedianRelief(earth, extent):F1} m"));
         Console.WriteLine(
-            $"Matched site {Math.Asin(match.Y)*180/Math.PI:F8},{Math.Atan2(match.Z,match.X)*180/Math.PI:F8} " +
+            $"Matched site {Math.Asin(match.Y) * 180 / Math.PI:F8},{Math.Atan2(match.Z, match.X) * 180 / Math.PI:F8} " +
             $"v4/v{earth.TerrainVersion} {reference.Height(match):F2}/{earth.Height(match):F2} m");
-        VerifyInlandHydrology(earth, titan, airless);
+
         foreach (int version in new[] { Planet.LegacyTerrainVersion, Planet.RegionalTerrainVersion, Planet.GeneratorVersion })
         {
             long allocated = GC.GetAllocatedBytesForCurrentThread();
@@ -390,5 +253,10 @@ internal static partial class Verify
 
         void Compare(Double3 a, Double3 b) =>
             seamGap = Math.Max(seamGap, Math.Abs(normal.Height(a.Unit) - normal.Height(b.Unit)));
+
+        static Double3[] RockPoints(PlanetMesh mesh) => mesh.Vertices
+            .Where(vertex => vertex.Surface.W == 2)
+            .Select(vertex => mesh.Origin + new Double3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z))
+            .ToArray();
     }
 }

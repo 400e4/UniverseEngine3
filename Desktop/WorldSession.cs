@@ -63,7 +63,7 @@ internal sealed class WorldSession
         {
             if (record.Selection != selection.Key || VersionOf(record) != terrain.Planet.TerrainVersion ||
                 !MatchesBody(record, terrain.Planet)) continue;
-            terrain.Restore(record.Edits, record.Liquids);
+            terrain.Restore(record.Edits);
             return true;
         }
         return false;
@@ -72,7 +72,7 @@ internal sealed class WorldSession
     public void SaveTerrain(WorldSelection selection, TerrainState terrain)
     {
         var records = LoadRecords();
-        var replacement = new WorldRecord(selection.Key, terrain.Edits, terrain.Planet.TerrainVersion, terrain.SaveLiquid(),
+        var replacement = new WorldRecord(selection.Key, terrain.Edits, terrain.Planet.TerrainVersion,
             terrain.Planet.Radius, terrain.Planet.Gravity);
         records.RemoveAll(record => record.Selection == replacement.Selection && VersionOf(record) == replacement.TerrainVersion &&
             MatchesBody(record, terrain.Planet));
@@ -95,7 +95,8 @@ internal sealed class WorldSession
     public int TerrainVersion(WorldSelection selection) => LoadRecords()
         .Where(record => record.Selection == selection.Key && record.Edits.Length > 0)
         .Select(VersionOf)
-        .Where(version => version is Planet.LegacyTerrainVersion or Planet.RegionalTerrainVersion or Planet.InlandTerrainVersion or Planet.GeneratorVersion)
+        .Where(version => version is Planet.LegacyTerrainVersion or Planet.RegionalTerrainVersion or
+            Planet.InlandTerrainVersion or Planet.PreRockTerrainVersion or Planet.PreviousGeneratorVersion or Planet.GeneratorVersion)
         .DefaultIfEmpty(Planet.GeneratorVersion)
         .Max();
 
@@ -129,4 +130,4 @@ internal sealed class WorldSession
 }
 
 internal readonly record struct WorldRecord(string Selection, SerializableExcavation[] Edits, int? TerrainVersion = null,
-    HydraulicSave? Liquids = null, double? Radius = null, double? Gravity = null);
+    double? Radius = null, double? Gravity = null);

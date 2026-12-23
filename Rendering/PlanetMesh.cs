@@ -48,23 +48,26 @@ internal readonly record struct PatchEdgeStitches(ushort Left, ushort Right, ush
 
 internal readonly record struct TileKey(Patch Patch, bool Volume, int Revision,
     PatchEdgeStitches EdgeStitches = default, PatchEdgeStitches SurfaceEdges = default, byte SurfaceCorners = 0,
-    ulong LiquidStamp = 0);
-internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0);
+    bool Props = false, bool Grass = false);
+internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0, float FacetTint = 1);
 internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 {
     internal const int Grid = 16;
+    // A tile has 256 cells and emits triangles for every vertical interval. Keep
+    // edit-driven shells bounded so malformed or unusually large edits cannot
+    // allocate billions of vertices before the renderer can publish the mesh.
+    private const int MaximumEditVolumeLayers = 256;
     private const double SkinSampleOffset = .125;
     private static readonly double[] BaseLayers =
         [-36,-34,-32,-30,-28,-26,-24,-22,-20,-18,-16,-14,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1,
          -SkinSampleOffset,0,SkinSampleOffset,1,2,4];
     private readonly record struct Sample(Double3 P, double Field, double Depth);
     
-    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits, LiquidPatch liquid = default)
+    public static PlanetMesh Build(Planet planet, TileKey key, TerrainEdit[] edits)
     {
         var patch = key.Patch;
         var origin = patch.Origin(planet);
         var vertices = new List<Vertex>();
-        var liquidDepths = new Dictionary<Double3, float>();
         var cutNormals = edits.Length == 0 ? null : new Dictionary<Double3, Vector3>();
         const int stride = Grid + 1;
         const int columns = stride * stride;
@@ -314,78 +317,223 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
         }
 
-        if (planet.Hydrology is not null)
-            InlandLiquidMesh.Build(planet, key, Grid, ups, heights, (a, b, c, material) =>
-                Water(new(a, 0, LiquidDepth(a)), new(b, 0, LiquidDepth(b)), new(c, 0, LiquidDepth(c)),
-                    a.Unit, material, procedural: true));
-        if (!liquid.IsEmpty)
-            LocalLiquidMesh.Build(planet, patch, liquid, (a, b, c, normal, material, depth) =>
-                Water(new(a, 0, depth), new(b, 0, depth), new(c, 0, depth), normal, material, procedural: false));
-
-        if (key.Volume)
-        {
-            for (int y = 2; y < Grid; y += 4)
-            for (int x = 2; x < Grid; x += 4)
-            {
-                int i = y*stride+x;
-                var point = surface[i].P;
-                // Keep props tied to the seed and tile. Remove the cluster when its footing is excavated.
-                uint hash = unchecked((uint)(planet.Seed + (ulong)(patch.X*521 + x)*0x9e3779b9UL +
-                    (ulong)(patch.Y*431 + y)*0x85ebca77UL + (ulong)patch.Face*0xc2b2ae3dUL));
-                hash ^= hash >> 16;
-                hash *= 0x7feb352d;
-                hash ^= hash >> 15;
-                if (hash % 13 > 2 || point.Length < (planet.LiquidAt(ups[i])?.Radius ?? 0) + .4 ||
-                    (point-planet.Landing).Length < 3) continue;
-                double ground = TerrainField.SampleAtAltitude(planet, point-ups[i]*.12, -.12, edits);
-                if (ground > 0) continue;
-                var tint = hash % 2 == 0 ? new Vector3(.32f,.83f,.78f) : new Vector3(.80f,.36f,.64f);
-                double size = .32 + (hash%106) / 92.0;
-                var axis = Double3.Cross(ups[i], Math.Abs(ups[i].Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
-                var side = Double3.Cross(ups[i],axis);
-                Crystal(point, ups[i], axis, side, size, tint);
-                Crystal(point+axis*size*.43, (ups[i]+axis*.33).Unit, axis, side, size*.58, tint*.82f);
-                Crystal(point-side*size*.40, (ups[i]-side*.37).Unit, axis, side, size*.64, tint*.89f);
-            }
-        }
+        if (key.Props && planet.TerrainVersion < Planet.RockTerrainVersion) BuildStones();
+        if (key.Grass) BuildGrass();
         return new(origin, vertices.ToArray());
 
-        float LiquidDepth(Double3 position)
+        void BuildStones()
         {
-            if (liquidDepths.TryGetValue(position, out float cached)) return cached;
-            var up = position.Unit;
-            double ground = planet.Radius + planet.Height(up);
-            float depth = (float)Math.Clamp(position.Length - ground, 0, 10000);
-            liquidDepths.Add(position, depth);
-            return depth;
+            int detailLevel = PropCellLevel();
+            var (startX, endX, startY, endY) = CellRange(detailLevel);
+            ulong seed = planet.Seed ^ 0x6a09e667f3bcc909UL;
+            var baseColor = Vector3.Lerp(planet.Profile.Deep, new(.43f, .40f, .35f), .42f);
+            for (int y = startY; y <= endY; y++)
+            for (int x = startX; x <= endX; x++)
+            {
+                var cellSeed = Noise.Mix(seed ^ (ulong)x ^ ((ulong)y << 21) ^ ((ulong)patch.Face << 42));
+                var cell = new Patch(patch.Face, detailLevel, x, y);
+                int count = 1 + (int)(Noise.Hash(x, y, patch.Face, cellSeed) * 2);
+                for (int rock = 0; rock < count; rock++)
+                {
+                    double offset = 10 + rock * 8;
+                    var up = cell.Direction(
+                        .12 + .76 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)offset),
+                        .12 + .76 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)offset + 1));
+                    AddStone(up, Noise.Mix(cellSeed + (ulong)rock * 17), false);
+                }
+
+                if (Noise.Hash(x, y, patch.Face, cellSeed + 31) < .035)
+                {
+                    var up = cell.Direction(
+                        .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + 32),
+                        .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + 33));
+                    AddStone(up, Noise.Mix(cellSeed + 34), true);
+                }
+
+                void AddStone(Double3 up, ulong shapeSeed, bool boulder)
+                {
+                    if (Patch.AtDirection(up, patch.Level) != patch) return;
+                    var point = planet.Surface(up);
+                    if (planet.LiquidAt(up) is { } liquid && point.Length < liquid.Radius + .2)
+                        return;
+
+                    double sizeRoll = Noise.Hash(x, y, patch.Face, shapeSeed + 3);
+                    double size = boulder ? 3.1 + sizeRoll * 3.4 :
+                        sizeRoll < .42 ? .28 + sizeRoll * 1.7 : .95 + sizeRoll * 1.55;
+                    size = Math.Min(size, Math.Min(6.5, planet.Radius * .035));
+                    if ((point - planet.Landing).Length < Math.Max(4, size * 1.5)) return;
+                    if (edits.Length > 0 && TerrainField.SampleAtAltitude(planet, point - up * .12, -.12, edits) > 0)
+                        return;
+                    point -= up * size * .12;
+                    var variation = (float)(.78 + .42 * Noise.Hash(x, y, patch.Face, shapeSeed + 4));
+                    var tint = baseColor * variation;
+                    if (Noise.Hash(x, y, patch.Face, shapeSeed + 5) < .34)
+                        tint *= new Vector3(1.13f, .91f, .78f);
+                    int sides = 4 + (int)(Noise.Hash(x, y, patch.Face, shapeSeed + 6) * 4);
+                    Stone(point, up, size, tint, shapeSeed, sides);
+                }
+            }
         }
 
-        void Crystal(Double3 point, Double3 up, Double3 axis, Double3 side, double size, Vector3 color)
+        void BuildGrass()
         {
-            var tip = point + up*size;
-            for (int edge = 0; edge < 5; edge++)
+            if (planet.Class is not (PlanetClass.Terran or PlanetClass.Ocean)) return;
+            int detailLevel = PropCellLevel();
+            var (startX, endX, startY, endY) = CellRange(detailLevel);
+            ulong seed = planet.Seed ^ 0xbb67ae8584caa73bUL;
+            float density = planet.Class == PlanetClass.Terran ? .68f : .28f;
+            var baseColor = planet.Class == PlanetClass.Terran ?
+                new Vector3(.19f, .43f, .12f) : new Vector3(.16f, .38f, .20f);
+            for (int y = startY; y <= endY; y++)
+            for (int x = startX; x <= endX; x++)
             {
-                double a = Math.Tau*edge/5, b = Math.Tau*(edge+1)/5;
-                var v = (axis*Math.Cos(a) + side*Math.Sin(a))*size*.27;
-                var w = (axis*Math.Cos(b) + side*Math.Sin(b))*size*.27;
-                var bottomA = point + v*.62 - up*.18;
-                var bottomB = point + w*.62 - up*.18;
-                var topA = point + v + up*size*.63;
-                var topB = point + w + up*size*.63;
-                var shade = color * (edge%2 == 0 ? 1f : .82f);
-                Prop(bottomA,bottomB,topB,shade);
-                Prop(bottomA,topB,topA,shade);
-                Prop(topA,topB,tip,shade*1.08f);
+                var cellSeed = Noise.Mix(seed ^ (ulong)x ^ ((ulong)y << 21) ^ ((ulong)patch.Face << 42));
+                var cell = new Patch(patch.Face, detailLevel, x, y);
+                for (int blade = 0; blade < 64; blade++)
+                {
+                    if (Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade) > density) continue;
+                    int gx = blade & 7, gy = blade >> 3;
+                    double u = (gx + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade + 80)) / 8;
+                    double v = (gy + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade + 160)) / 8;
+                    var up = cell.Direction(u, v);
+                    if (Patch.AtDirection(up, patch.Level) != patch) continue;
+                    if (planet.RockOutcropHeight(up) > .15) continue;
+                    var point = planet.Surface(up);
+                    if ((point - planet.Landing).Length < 4) continue;
+                    if (planet.LiquidAt(up) is { } liquid && point.Length < liquid.Radius + .2) continue;
+                    if (edits.Length > 0 && TerrainField.SampleAtAltitude(planet, point - up * .12, -.12, edits) > 0)
+                        continue;
+
+                    // Anchor to the same triangles as this streamed tile, not the analytic
+                    // surface between its vertices. Otherwise coarse LODs leave tufts floating.
+                    double scale = Math.ScaleB(1.0, patch.Level - detailLevel);
+                    double tileU = ((x + u) * scale - patch.X) * Grid;
+                    double tileV = ((y + v) * scale - patch.Y) * Grid;
+                    int ix = Math.Clamp((int)Math.Floor(tileU), 0, Grid - 1);
+                    int iy = Math.Clamp((int)Math.Floor(tileV), 0, Grid - 1);
+                    double fx = Math.Clamp(tileU - ix, 0, 1), fy = Math.Clamp(tileV - iy, 0, 1);
+                    int sample = iy * stride + ix;
+                    var a = surface[sample].P;
+                    var b = surface[sample + 1].P;
+                    var c = surface[sample + stride].P;
+                    var d = surface[sample + stride + 1].P;
+                    var anchored = fx >= fy ? a * (1 - fx) + b * (fx - fy) + d * fy :
+                        a * (1 - fy) + d * fx + c * (fy - fx);
+                    if ((anchored - point).Length > 1 || edits.Any(edit =>
+                        (point - edit.BoundsCenter).Length < edit.BoundsRadius + 1)) continue;
+                    point = anchored;
+
+                    ulong tuftSeed = Noise.Mix(cellSeed + (ulong)blade * 67);
+                    double height = Math.Min(.38 + .92 * Noise.Hash(x, y, patch.Face, tuftSeed), planet.Radius * .012);
+                    var color = baseColor * (float)(.78 + .48 * Noise.Hash(x, y, patch.Face, tuftSeed + 1));
+                    if (Noise.Hash(x, y, patch.Face, tuftSeed + 2) < .08)
+                        color = Vector3.Lerp(color, new(.64f, .58f, .19f), .45f);
+                    Grass(point, up, height, color, tuftSeed);
+                }
+            }
+        }
+
+        void Stone(Double3 point, Double3 up, double size, Vector3 color, ulong shapeSeed, int sides)
+        {
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var side = Double3.Cross(up, axis).Unit;
+            var top = point + up * (size * (.45 + .4 * Noise.Hash(0, 0, 0, shapeSeed)));
+            var bottom = point - up * size * .18;
+            Span<Double3> ring = stackalloc Double3[sides];
+            double rotation = Noise.Hash(0, 1, 0, shapeSeed) * Math.Tau;
+            for (int i = 0; i < sides; i++)
+            {
+                double angle = rotation + Math.Tau * i / sides;
+                double radius = size * (.64 + .32 * Noise.Hash(i, 2, 0, shapeSeed));
+                double elevation = size * (.08 + .28 * Noise.Hash(i, 3, 0, shapeSeed));
+                ring[i] = point + axis * (Math.Cos(angle) * radius) +
+                    side * (Math.Sin(angle) * radius * (.72 + .24 * Noise.Hash(i, 4, 0, shapeSeed))) +
+                    up * elevation;
+            }
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                float shade = (float)(.78 + .34 * Noise.Hash(i, 5, 0, shapeSeed));
+                PropTriangle(top, ring[i], ring[next], point, color * shade);
+                PropTriangle(bottom, ring[next], ring[i], point, color * shade * .82f);
+            }
+        }
+
+        void Grass(Double3 point, Double3 up, double height, Vector3 color, ulong tuftSeed)
+        {
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var side = Double3.Cross(up, axis).Unit;
+            var basePoint = point + up * .025;
+            int blades = 4 + (int)(Noise.Hash(0, 0, 0, tuftSeed) * 4);
+            double rotation = Noise.Hash(0, 1, 0, tuftSeed) * Math.Tau;
+            for (int i = 0; i < blades; i++)
+            {
+                double angle = rotation + Math.Tau * i / blades;
+                var across = axis * Math.Cos(angle) + side * Math.Sin(angle);
+                var facing = Double3.Cross(up, across).Unit;
+                double width = height * (.18 + .14 * Noise.Hash(i, 2, 0, tuftSeed));
+                var lean = across * (height * (.08 + .2 * Noise.Hash(i, 3, 0, tuftSeed)));
+                var left = basePoint - across * width;
+                var right = basePoint + across * width;
+                var tip = basePoint + up * height + lean;
+                var tint = color * (float)(.84 + .3 * Noise.Hash(i, 4, 0, tuftSeed));
+                GrassTriangle(left, right, tip, (up * .78 + facing * .42).Unit.Float, tint);
             }
 
-            void Prop(Double3 a, Double3 b, Double3 c, Vector3 tint)
+            if (Noise.Hash(0, 5, 0, tuftSeed) < .035)
             {
-                var normal = Double3.Cross(b-a,c-a).Unit.Float;
-                var material = new Vector4(tint,2);
-                vertices.Add(new((a-origin).Float,normal,material));
-                vertices.Add(new((b-origin).Float,normal,material));
-                vertices.Add(new((c-origin).Float,normal,material));
+                var head = basePoint + up * height * .82;
+                double flowerRoll = Noise.Hash(0, 6, 0, tuftSeed);
+                var petalColor = flowerRoll < .34 ? new Vector3(.94f, .78f, .20f) :
+                    flowerRoll < .67 ? new Vector3(.72f, .34f, .84f) : new Vector3(.92f, .89f, .72f);
+                for (int petal = 0; petal < 5; petal++)
+                {
+                    double angle = Math.Tau * petal / 5 + rotation;
+                    var outward = axis * Math.Cos(angle) + side * Math.Sin(angle);
+                    var center = head + outward * height * .035;
+                    var tip = head + outward * height * .17;
+                    var normal = (up * .78 + outward * .62).Unit.Float;
+                    GrassTriangle(center, tip + up * height * .045, tip - up * height * .045,
+                        normal, petalColor);
+                }
             }
+        }
+
+        void GrassTriangle(Double3 a, Double3 b, Double3 c, Vector3 normal, Vector3 color)
+        {
+            var surfaceColor = new Vector4(color, 2);
+            vertices.Add(new((a - origin).Float, normal, surfaceColor));
+            vertices.Add(new((b - origin).Float, normal, surfaceColor));
+            vertices.Add(new((c - origin).Float, normal, surfaceColor));
+        }
+
+        void PropTriangle(Double3 a, Double3 b, Double3 c, Double3 center, Vector3 color)
+        {
+            var normal = Double3.Cross(b - a, c - a).Unit;
+            if (Double3.Dot(normal, (a + b + c) / 3 - center) < 0)
+            {
+                (b, c) = (c, b);
+                normal = -normal;
+            }
+            var surfaceColor = new Vector4(color, 2);
+            vertices.Add(new((a - origin).Float, normal.Float, surfaceColor));
+            vertices.Add(new((b - origin).Float, normal.Float, surfaceColor));
+            vertices.Add(new((c - origin).Float, normal.Float, surfaceColor));
+        }
+
+        int PropCellLevel() => Math.Max(0, (int)Math.Ceiling(Math.Log2(2 * planet.Radius / 16)));
+
+        (int StartX, int EndX, int StartY, int EndY) CellRange(int detailLevel)
+        {
+            if (patch.Level <= detailLevel)
+            {
+                int scale = 1 << (detailLevel - patch.Level);
+                return (patch.X * scale, (patch.X + 1) * scale - 1,
+                    patch.Y * scale, (patch.Y + 1) * scale - 1);
+            }
+
+            var cell = Patch.AtDirection(patch.Direction(.5, .5), detailLevel);
+            return (cell.X, cell.X, cell.Y, cell.Y);
         }
 
         void Quad(Sample a, Sample b, Sample c, Sample d, float material)
@@ -414,12 +562,12 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
             if (count < 3) return;
             for (int i = 1; i + 1 < count; i++)
-                Water(clipped[0], clipped[i], clipped[i + 1], clipped[0].P.Unit, 1, procedural: true);
+                Water(clipped[0], clipped[i], clipped[i + 1], clipped[0].P.Unit, 1);
         }
 
-        void Water(Sample a, Sample b, Sample c, Double3 facing, float material, bool procedural)
+        void Water(Sample a, Sample b, Sample c, Double3 facing, float material)
         {
-            if (procedural && !Affected(a.P, b.P, c.P))
+            if (!Affected(a.P, b.P, c.P))
             {
                 Tri(a, b, c, facing, material);
                 return;
@@ -428,7 +576,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
             bool Affected(Double3 one, Double3 two, Double3 three)
             {
-                if (liquid.IsEmpty && edits.Length == 0) return false;
+                if (edits.Length == 0) return false;
                 var center = (one + two + three) / 3;
                 double radius = Math.Sqrt(Math.Max((one - center).LengthSquared,
                     Math.Max((two - center).LengthSquared, (three - center).LengthSquared)));
@@ -437,20 +585,10 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     double limit = radius + edit.BoundsRadius;
                     if ((center - edit.BoundsCenter).LengthSquared <= limit * limit) return true;
                 }
-                if (liquid.IsEmpty) return false;
-                double reach = radius + .867;
-                foreach (var cell in liquid.Cells)
-                    if ((center - cell.Id.Center).LengthSquared <= reach * reach) return true;
                 return false;
             }
 
-            double WetField(Double3 point)
-            {
-                double openField = TerrainField.Sample(planet, point, edits) - .015;
-                if (procedural && !liquid.IsEmpty && liquid.Snapshot.TrySample(LiquidCellId.At(point), out _))
-                    return Math.Min(openField, -.015);
-                return openField;
-            }
+            double WetField(Double3 point) => TerrainField.Sample(planet, point, edits) - .015;
 
             void Clip(Sample one, Sample two, Sample three, int level)
             {
@@ -585,8 +723,25 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 _ => planet.GroundColor(center.Unit, center.Length - planet.Radius + depth, depth)
             };
             var packed = new Vector4(color, material);
-            var n = normal.Float;
             bool liquid = material == 1 || material >= 3;
+            var shadingNormal = normal;
+            if (material == 0 && !cut)
+            {
+                ulong normalSeed = planet.Seed ^ 0x31c6a9d24b785ef0UL;
+                var facetField = new Double3(
+                    Noise.Value(center / 11, normalSeed),
+                    Noise.Value(center / 11, normalSeed + 1),
+                    Noise.Value(center / 11, normalSeed + 2));
+                var tangent = facetField - normal * Double3.Dot(facetField, normal);
+                shadingNormal = (normal + tangent * .18).Unit;
+            }
+            var n = shadingNormal.Float;
+            ulong shadeSeed = planet.Seed ^ 0x5a17c43e9bd26871UL;
+            double shadeNoise =
+                .50 * Noise.Value(center / 3.5, shadeSeed) +
+                .32 * Noise.Value(center / 22, shadeSeed + 1) +
+                .18 * Noise.Value(center / 900, shadeSeed + 2);
+            float facetTint = liquid ? 1f : (float)(1 + .085 * shadeNoise);
             AddVertex(a);
             AddVertex(b);
             AddVertex(c);
@@ -604,7 +759,8 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                         cutNormals.Add(sample.P, shadingNormal);
                     }
                 }
-                vertices.Add(new((sample.P - origin).Float, shadingNormal, packed, liquid ? (float)sample.Depth : 0));
+                vertices.Add(new((sample.P - origin).Float, shadingNormal, packed,
+                    liquid ? (float)sample.Depth : 0, facetTint));
             }
         }
 
@@ -655,14 +811,21 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             if (low < BaseLayers[0]) lower.Add((low, Math.Min(high, (long)BaseLayers[0] - 1)));
             if (high > BaseLayers[^1]) upper.Add((Math.Max(low, (long)BaseLayers[^1] + 1), high));
         }
-        return Layers(lower).Concat(BaseLayers).Concat(Layers(upper));
+        return Layers(lower, MaximumEditVolumeLayers).Concat(BaseLayers)
+            .Concat(Layers(upper, MaximumEditVolumeLayers));
 
-        static IEnumerable<double> Layers(List<(long Start, long End)> spans)
+        static IEnumerable<double> Layers(List<(long Start, long End)> spans, int maximumLayers)
         {
             long last = long.MinValue;
+            int emitted = 0;
             foreach (var (start, end) in spans.OrderBy(span => span.Start))
             {
-                for (long level = Math.Max(start, last + 1); level <= end; level++) yield return level;
+                for (long level = Math.Max(start, last + 1); level <= end && emitted < maximumLayers; level++)
+                {
+                    yield return level;
+                    emitted++;
+                }
+                if (emitted >= maximumLayers) yield break;
                 last = Math.Max(last, end);
             }
         }

@@ -14,12 +14,12 @@ public readonly record struct PlanetCamera(Double3 Eye, Double3 Look, Double3 Up
 public sealed class VulkanPlanetRenderer : IDisposable
 {
     private const int InitialTileCapacity = 4096;
-    private const uint VertexStride = 44;
+    private const int TileUploadsPerFrame = 8;
+    private const int TileBuildBatchSize = 8;
+    private const uint VertexStride = 48;
     private const int MaxCelestialDiscs = 96;
     private readonly GraphicsDevice _device;
     private TerrainState _terrain;
-    private TerrainSnapshot _visibleTerrain = null!;
-    private TerrainSnapshot _wantedTerrain = null!;
     private int _publishedTerrainRevision;
     private readonly CommandList _commands;
     private readonly DeviceBuffer _frameBuffer;
@@ -44,17 +44,17 @@ public sealed class VulkanPlanetRenderer : IDisposable
     private readonly Dictionary<TileKey,GpuMesh> _meshes = [];
     private TileKey[] _visible = [];
     private TileKey[] _wanted = [];
+    private (TileKey Key, TerrainEdit[] Edits)[] _wantedInputs = [];
     private Task<(TileKey Key, PlanetMesh Mesh)[]>? _building;
     private CancellationTokenSource? _buildCancellation;
     private (TileKey Key, PlanetMesh Mesh)[]? _ready;
     private int _uploaded;
     private Double3 _lastEye;
     private int _lastRevision = -1;
-    private int _lastLiquidRevision = -1;
-    private long _lastLiquidUpdate;
     private long _batchStarted;
     private bool _lastOrbit;
     private bool _lastDescent, _lastDescentNearSurface;
+    private bool _continueRefinement;
     private Double3 _surfaceCenter;
     private bool _surfaceVisible;
     public bool Ready => !_terrain.Planet.Profile.Solid || _building is null && _ready is null && _visible.Length > 6;
@@ -111,8 +111,8 @@ public sealed class VulkanPlanetRenderer : IDisposable
                 _ => (Vector3.Zero,Vector3.Zero,0f)
             };
             extinction *= air.Aerosols.OpticalDepth;
-            var low = CloudStream.LayerGeometry(air.LowCloud,gasHeight);
-            var high = CloudStream.LayerGeometry(air.HighCloud,gasHeight);
+            var low = CloudStream.ClearMiniatureTerrain(planet,CloudStream.LayerGeometry(air.LowCloud,gasHeight));
+            var high = CloudStream.ClearMiniatureTerrain(planet,CloudStream.LayerGeometry(air.HighCloud,gasHeight));
             // Allow a negligible residual along grazing paths before tapering at the boundary.
             float gasTop = gasHeight * Math.Clamp(MathF.Log(1 + (gas.Rayleigh + gas.Absorption).Length() /
                 (MathF.Sqrt(gasHeight)*.00005f)),8,24);
@@ -160,7 +160,8 @@ public sealed class VulkanPlanetRenderer : IDisposable
             new VertexElementDescription("position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3),
             new VertexElementDescription("normal", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3),
             new VertexElementDescription("surface", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4),
-            new VertexElementDescription("liquidDepth", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1));
+            new VertexElementDescription("liquidDepth", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1),
+            new VertexElementDescription("facetTint", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1));
         _terrainPipeline = Pipeline("Terrain", [layout], [_frameLayout,_offsetLayout], true);
         _skyPipeline = Pipeline("Sky", [], [_frameLayout,_celestialLayout], false);
         var cloudLayout = new VertexLayoutDescription(
@@ -195,8 +196,6 @@ public sealed class VulkanPlanetRenderer : IDisposable
     {
         CancelTileBuild();
         _terrain = terrain;
-        _visibleTerrain = TerrainSnapshot.Unmodified(terrain.Planet);
-        _wantedTerrain = _visibleTerrain;
         _publishedTerrainRevision = 0;
         _atmosphere = AtmosphereUniform.From(terrain.Planet);
         _clouds.Reset();
@@ -204,8 +203,9 @@ public sealed class VulkanPlanetRenderer : IDisposable
         _meshes.Clear();
         _ready = null;
         _wanted = [];
+        _wantedInputs = [];
         _lastRevision = -1;
-        _lastLiquidRevision = -1;
+        _continueRefinement = false;
         _surfaceVisible = false;
         DeepestLevel = 0;
         DrawnTileCount = 0;
@@ -263,12 +263,24 @@ public sealed class VulkanPlanetRenderer : IDisposable
         }
         if (_ready is not null)
         {
-            int end = Math.Min(_ready.Length, _uploaded + 24);
-            for (; _uploaded < end; _uploaded++) Upload(_ready[_uploaded].Key,_ready[_uploaded].Mesh);
+            int end = Math.Min(_ready.Length, _uploaded + TileUploadsPerFrame);
+            for (; _uploaded < end; _uploaded++)
+            {
+                Upload(_ready[_uploaded].Key,_ready[_uploaded].Mesh);
+                _ready[_uploaded] = default;
+            }
             if (_uploaded != _ready.Length) return;
 
+            _ready = null;
+            if (_wanted.Any(key => !_meshes.ContainsKey(key)))
+            {
+                // Finish the current snapshot before selecting again. Replacing it on
+                // every batch while descending can prevent any set from publishing.
+                StartTileBatch();
+                return;
+            }
+
             _visible = _wanted;
-            _visibleTerrain = _wantedTerrain;
             _publishedTerrainRevision = _lastRevision;
             TransitionCellCount = _visible.Sum(tile => CountTransitions(tile.EdgeStitches));
             DeepestLevel = _visible.Max(tile => tile.Patch.Level);
@@ -281,34 +293,35 @@ public sealed class VulkanPlanetRenderer : IDisposable
                 _device.DisposeWhenIdle(_meshes[key].Buffer);
                 _meshes.Remove(key);
             }
+            // Publish a complete stitched intermediate set before refining again.
+            // This also advances refinement when the camera is stationary.
+            if (_continueRefinement) _lastRevision = -1;
         }
         if (_building is not null) return;
         double altitude = Math.Max(0,PatchStream.Clearance(_terrain.Planet,camera.Eye));
         bool nearSurface = camera.Descending && altitude < PatchStream.SurfaceDetailAltitude;
         double travelThreshold = Math.Max(16,Math.Min(_terrain.Planet.Radius * .075,Math.Max(16,altitude * .15)));
-        bool waterRefresh = _lastLiquidRevision != _terrain.LiquidRevision &&
-            Stopwatch.GetElapsedTime(_lastLiquidUpdate).TotalSeconds >= .18;
-        if (!waterRefresh && _lastRevision == _terrain.Revision && _lastOrbit == camera.Orbit && _lastDescent == camera.Descending &&
+        if (_lastRevision == _terrain.Revision && _lastOrbit == camera.Orbit && _lastDescent == camera.Descending &&
             _lastDescentNearSurface == nearSurface && (camera.Eye-_lastEye).Length < travelThreshold) return;
 
         _lastEye = camera.Eye;
         _lastRevision = _terrain.Revision;
-        _lastLiquidRevision = _terrain.LiquidRevision;
-        _lastLiquidUpdate = Stopwatch.GetTimestamp();
         _lastOrbit = camera.Orbit;
         _lastDescent = camera.Descending;
         _lastDescentNearSurface = nearSurface;
-        _wantedTerrain = _terrain.Capture();
-        var selected = PatchStream.Select(_terrain,camera);
-        var liquid = LiquidPatch.Partition(selected.Select(tile => tile.Key.Patch), _wantedTerrain.Liquids);
-        var inputs = selected.Select(tile =>
-        {
-            var water = liquid.GetValueOrDefault(tile.Key.Patch);
-            var key = tile.Key with { LiquidStamp = water.MeshStamp(_terrain.Planet.Radius) };
-            return (Key: key, tile.Edits, Water: water);
-        }).Where(tile => PatchStream.KeepResident(_terrain.Planet, camera.Eye, tile.Key, tile.Edits, tile.Water)).ToArray();
+        int nextLevel = _visible.Length == 0 ? 1 : _visible.Max(tile => tile.Patch.Level) + 1;
+        var selected = PatchStream.Select(_terrain,camera,nextLevel);
+        _continueRefinement = selected.Any(tile => tile.Key.Patch.Level == nextLevel);
+        var inputs = selected.Where(tile =>
+            PatchStream.KeepResident(_terrain.Planet, camera.Eye, tile.Key, tile.Edits)).ToArray();
+        _wantedInputs = inputs;
         _wanted = inputs.Select(tile => tile.Key).ToArray();
-        var missing = inputs.Where(tile => !_meshes.ContainsKey(tile.Key)).ToArray();
+        StartTileBatch();
+    }
+
+    private void StartTileBatch()
+    {
+        var missing = _wantedInputs.Where(tile => !_meshes.ContainsKey(tile.Key)).Take(TileBuildBatchSize).ToArray();
         if (missing.Length == 0)
         {
             _uploaded = 0;
@@ -327,7 +340,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
                     CancellationToken = cancellation,
                     MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount-1,1,4)
                 },
-                i => results[i] = (missing[i].Key, PlanetMesh.Build(planet,missing[i].Key,missing[i].Edits,missing[i].Water)));
+                i => results[i] = (missing[i].Key,PlanetMesh.Build(planet,missing[i].Key,missing[i].Edits)));
             return results;
         }, cancellation);
     }
@@ -426,7 +439,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
             AerosolScattering = _atmosphere.AerosolScattering * detail, AerosolExtinction = _atmosphere.AerosolExtinction * detail
         };
         float approachAltitude = camera.Descending ? (float)Math.Max(0,PatchStream.Clearance(planet,camera.Eye)) : 0;
-        var localLiquid = _visibleTerrain.LiquidAt(camera.Eye);
+        var localLiquid = _terrain.LiquidAt(camera.Eye);
         var waterOptics = localLiquid?.Species switch
         {
             SurfaceLiquid.Water => new Vector4(.12f,.035f,.015f,.62f),

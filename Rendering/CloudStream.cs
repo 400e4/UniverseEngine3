@@ -31,6 +31,18 @@ internal sealed class CloudStream
         return new(bottom,top,layer.Coverage,layer.OpticalDepth/(top-bottom));
     }
 
+    // Miniature worlds compress atmospheric heights much more than their exaggerated relief.
+    // Lift the entire cloud layer above that relief without changing its thickness or opacity.
+    public static Vector4 ClearMiniatureTerrain(Planet planet, Vector4 geometry)
+    {
+        if (!planet.Profile.Solid || geometry.W <= 0 || planet.Radius >= 10_000) return geometry;
+        float clearance = (float)(1 + 1.5 * planet.Relief / planet.Radius + .01);
+        float lift = Math.Max(0, clearance - geometry.X);
+        geometry.X += lift;
+        geometry.Y += lift;
+        return geometry;
+    }
+
     public void Reset()
     {
         _valid = false;
@@ -88,7 +100,10 @@ internal sealed class CloudStream
                 if (opacity <= .035f || _count >= InstanceLimit) return;
 
                 // Sample a planet-fixed weather field so neighboring patches group into recognizable cloud banks.
-                double weather = .5+.5*(.45*Noise.Value(direction*7,seed)+.55*Noise.Value(direction*19,seed));
+                bool miniature = planet.Profile.Solid && planet.Radius < 10_000;
+                double weather = miniature
+                    ? .5+.5*(.7*Noise.Value(direction*3,seed)+.3*Noise.Value(direction*9,seed))
+                    : .5+.5*(.45*Noise.Value(direction*7,seed)+.55*Noise.Value(direction*19,seed));
                 double coverage = layer.Coverage;
                 if (layer.Banded)
                 {
@@ -98,13 +113,20 @@ internal sealed class CloudStream
                 }
                 ulong key = Noise.Mix(seed ^ ((ulong)patch.Face << 53) ^ ((ulong)patch.Level << 48) ^
                     ((ulong)patch.X << 24) ^ (ulong)patch.Y);
-                double chance = .25*Noise.Hash(0,0,0,key)+.75*weather;
-                if (chance < Math.Clamp(1.06-coverage,0,1)) return;
+                double chance = miniature ? .1*Noise.Hash(0,0,0,key)+.9*weather :
+                    .25*Noise.Hash(0,0,0,key)+.75*weather;
+                // Leave visible breaks in dense miniature-world decks instead of
+                // filling the disk with one repeated puff per quadtree patch.
+                if (chance < Math.Clamp((miniature ? 1.10 : 1.06)-coverage,0,1)) return;
 
                 double apparentSize = width/distance;
                 var lod = CloudLod.Distant;
                 if (apparentSize > .20 && !layer.Banded)
                     lod = apparentSize > .63 && _batches[(int)CloudLod.Near].Count < NearInstanceLimit ? CloudLod.Near : CloudLod.Middle;
+                // The coarsest 20-triangle template turns prominent miniature-world
+                // clouds into angular shards. Keep the cheaper template for large worlds.
+                if (lod == CloudLod.Distant && planet.Profile.Solid && planet.Radius < 10_000)
+                    lod = CloudLod.Middle;
                 Vector3 material = layer.Species switch
                 {
                     Condensate.SulfuricAcid => new(1,.95f,.80f),
@@ -116,7 +138,8 @@ internal sealed class CloudStream
                 var radial = patch.Direction(.28+.44*Sample(1),.28+.44*Sample(2));
                 var east = Double3.Cross(Math.Abs(radial.Y) < .94 ? Double3.YAxis : Double3.ZAxis,radial).Unit;
                 double height = bottom+thickness*(.43+.19*Sample(3));
-                float size = (float)(width*(layer.Coverage > .94 ? .78 : .30+.16*Sample(4)));
+                float size = (float)(width*(layer.Coverage > .94 ? .78 : miniature ?
+                    (.30+.16*Sample(4)) + .18*(1-Math.Clamp(layer.Coverage,0,1)) : .30+.16*Sample(4)));
                 float vertical = (float)Math.Min(size*(.72+.23*Sample(5)),thickness*(.53+.29*Sample(5)));
                 if (highDeck || layer.Banded) vertical *= .62f;
                 float depth = size*(float)(.76+.24*Sample(6));

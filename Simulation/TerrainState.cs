@@ -5,33 +5,30 @@ namespace Universe.Simulation;
 public sealed class TerrainState(Planet planet)
 {
     private readonly TerrainEditIndex _edits = new();
-    private HydraulicState? _hydraulics;
-    public HydraulicState Hydraulics => _hydraulics ??= new(this);
-    public int LiquidRevision => _hydraulics?.Revision ?? 0;
     public Planet Planet { get; } = planet;
     public int Revision { get; private set; }
     public SerializableExcavation[] Edits => _edits.Edits.Select(edit => edit.Serialize()).ToArray();
 
-    public void Restore(IEnumerable<SerializableExcavation> edits, HydraulicSave? liquids = null)
+    public void Restore(IEnumerable<SerializableExcavation> edits)
     {
-        bool restoreLiquid = Revision == 0 && liquids is not null;
         foreach (var serialized in edits.OrderBy(edit => edit.Revision))
         {
             if (serialized.Revision <= Revision || _edits.Contains(serialized.Revision)) continue;
             var point = new Double3(serialized.X, serialized.Y, serialized.Z);
             Double3? end = serialized is { EndX: double x, EndY: double y, EndZ: double z } ? new(x, y, z) : null;
-            if (!ValidEdit(point, end, serialized.Radius, serialized.Operation)) continue;
+            Double3? plane = serialized is { PlaneX: double px, PlaneY: double py, PlaneZ: double pz } ? new(px, py, pz) : null;
+            Double3? normal = serialized is { NormalX: double nx, NormalY: double ny, NormalZ: double nz } ? new(nx, ny, nz) : null;
+            if (!ValidEdit(point, end, serialized.Radius, serialized.Operation) ||
+                serialized.Operation == TerrainOperation.Level && !ValidPlane(plane, normal)) continue;
             Revision = serialized.Revision;
-            var edit = new TerrainEdit(point, serialized.Radius, serialized.Revision, serialized.Operation, end);
-            if (restoreLiquid) _edits.Add(edit);
-            else Add(edit);
+            var edit = new TerrainEdit(point, serialized.Radius, serialized.Revision, serialized.Operation, end, plane, normal);
+            Add(edit);
         }
-        if (restoreLiquid) Hydraulics.Restore(liquids!);
     }
 
     public TerrainEdit Edit(TerrainOperation operation, Double3 start, double radius, Double3? end = null)
     {
-        if (!ValidEdit(start, end, radius, operation))
+        if (operation == TerrainOperation.Level || !ValidEdit(start, end, radius, operation))
             throw new ArgumentException("Invalid terrain brush or non-solid planet.");
         var edit = new TerrainEdit(start, radius, checked(Revision + 1), operation, end);
         Add(edit);
@@ -40,14 +37,26 @@ public sealed class TerrainState(Planet planet)
     }
 
     private bool ValidEdit(Double3 start, Double3? end, double radius, TerrainOperation operation) =>
-        Planet.Profile.Solid && operation is TerrainOperation.Excavate or TerrainOperation.Deposit &&
+        Planet.Profile.Solid && operation is TerrainOperation.Excavate or TerrainOperation.Deposit or TerrainOperation.Level &&
         radius > 0 && radius <= Planet.Radius * 2 && start.Length <= Planet.Radius * 4 &&
         (end is null || end.Value.Length <= Planet.Radius * 4);
 
+    private static bool ValidPlane(Double3? point, Double3? normal) => point is { } p && normal is { } n &&
+        double.IsFinite(p.Length) && double.IsFinite(n.Length) && Math.Abs(n.Length - 1) < 1e-6;
+
+    public TerrainEdit Level(Double3 center, double radius, Double3 planePoint, Double3 planeNormal)
+    {
+        planeNormal = planeNormal.Unit;
+        if (!ValidEdit(center, null, radius, TerrainOperation.Level) || !ValidPlane(planePoint, planeNormal))
+            throw new ArgumentException("Invalid level brush or plane.");
+        var edit = new TerrainEdit(center, radius, checked(Revision + 1), TerrainOperation.Level, null, planePoint, planeNormal);
+        Add(edit);
+        Revision = edit.Revision;
+        return edit;
+    }
+
     public double Sample(Double3 point) => _edits.Sample(Planet, point);
     internal double SampleAtAltitude(Double3 point, double altitude) => _edits.Sample(Planet, point, altitude);
-
-    internal LiquidReservoir? ProceduralReservoir(Double3 point) => TerrainField.ProceduralReservoir(Planet, point);
 
     public TerrainSample Inspect(Double3 point)
     {
@@ -64,21 +73,15 @@ public sealed class TerrainState(Planet planet)
             field = next;
         }
         var geology = Planet.InspectGeomorphology(up);
+        var stratum = Planet.StratumAt(up, depth);
         return new(field, Planet.GroundColor(up, altitude, depth), deposit, geology?.Province,
-            geology?.Resistance ?? Planet.Geology?.Resistance);
+            stratum.Resistance, geology?.ProvinceFamily, stratum.Material, depth);
     }
 
     public PlanetLiquid? LiquidAt(Double3 point)
     {
-        if (_hydraulics is not null && _hydraulics.TrySample(LiquidCellId.At(point), out var cell))
-        {
-            return cell.Volume > 0 && point.Length < cell.Surface && Sample(point) > 0
-                ? new(cell.Species, cell.Surface, LiquidLandform.Local) : null;
-        }
-        return ProceduralReservoir(point) is { Liquid: var liquid } && Sample(point) > 0 ? liquid : null;
+        return TerrainField.ProceduralLiquid(Planet, point) is { } liquid && Sample(point) > 0 ? liquid : null;
     }
-
-    public void AdvanceLiquid(double seconds) => _hydraulics?.Advance(seconds);
 
     public bool Mine(Double3 origin, Double3 direction, double reach = 8)
     {
@@ -102,9 +105,7 @@ public sealed class TerrainState(Planet planet)
 
     private void Add(TerrainEdit edit)
     {
-        var affected = Planet.HasLiquidReservoirs ? Hydraulics.PrepareEdit(edit) : [];
         _edits.Add(edit);
-        if (affected.Length > 0) Hydraulics.ApplyEdit(affected);
     }
 
     public bool Raycast(Double3 origin, Double3 direction, double reach, out Double3 hit)
@@ -133,8 +134,4 @@ public sealed class TerrainState(Planet planet)
 
     public TerrainEdit[] Snapshot(Double3 center, double extent) => _edits.Query(center, extent);
 
-    public TerrainSnapshot Capture() =>
-        new(Planet, _edits.Edits.ToArray(), _hydraulics?.Capture() ?? HydraulicSnapshot.Empty);
-
-    public HydraulicSave? SaveLiquid() => _hydraulics is { CellCount: > 0 } state ? state.Save() : null;
 }

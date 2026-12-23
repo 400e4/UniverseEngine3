@@ -23,7 +23,7 @@ public readonly record struct PlanetProfile(bool Solid, bool Caves, double Relie
         PlanetClass.Lava => new(true, true, .95, -.17, new(.29f,.20f,.28f), new(.55f,.38f,.40f), new(.16f,.11f,.17f), new(1,.26f,.045f)),
         PlanetClass.Iron => new(true, true, .52, null, new(.45f,.38f,.39f), new(.76f,.66f,.58f), new(.25f,.24f,.31f), default),
         PlanetClass.Carbon => new(true, true, .75, null, new(.24f,.28f,.37f), new(.51f,.55f,.68f), new(.14f,.14f,.21f), default),
-        PlanetClass.Terran => new(true, true, .83, -.08, new(.36f,.57f,.35f), new(.77f,.81f,.55f), new(.25f,.23f,.30f), new(.04f,.42f,.65f)),
+        PlanetClass.Terran => new(true, true, .83, -.08, new(.25f,.58f,.36f), new(.77f,.86f,.53f), new(.25f,.23f,.30f), new(.04f,.42f,.65f)),
         PlanetClass.Airless => new(true, true, .62, null, new(.42f,.43f,.48f), new(.75f,.73f,.66f), new(.22f,.23f,.26f), default),
         PlanetClass.SteamWorld => new(true, true, .70, null, new(.55f,.48f,.37f), new(.82f,.73f,.54f), new(.31f,.26f,.29f), default),
         PlanetClass.HotJupiter => Giant(new(.37f,.18f,.23f), new(.99f,.66f,.47f)),
@@ -39,7 +39,10 @@ public readonly record struct PlanetProfile(bool Solid, bool Caves, double Relie
 
 public sealed class Planet
 {
-    public const int GeneratorVersion = 7;
+    public const int GeneratorVersion = 9;
+    public const int RockTerrainVersion = 9;
+    public const int PreviousGeneratorVersion = 8;
+    public const int PreRockTerrainVersion = 7;
     public const int InlandTerrainVersion = 6;
     public const int RegionalTerrainVersion = 5;
     public const int LegacyTerrainVersion = 4;
@@ -137,7 +140,8 @@ public sealed class Planet
         if (!double.IsFinite(gravity) || gravity <= 0)
             throw new ArgumentOutOfRangeException(nameof(gravity));
 
-        if (terrainVersion is not (GeneratorVersion or InlandTerrainVersion or RegionalTerrainVersion or LegacyTerrainVersion))
+        if (terrainVersion is not (GeneratorVersion or PreviousGeneratorVersion or PreRockTerrainVersion or InlandTerrainVersion or
+            RegionalTerrainVersion or LegacyTerrainVersion))
             throw new ArgumentOutOfRangeException(nameof(terrainVersion));
         TerrainVersion = terrainVersion;
         Class = type;
@@ -200,26 +204,9 @@ public sealed class Planet
 
     public GeomorphologySample? InspectGeomorphology(Double3 direction) => _geomorphology?.Inspect(direction.Unit);
 
-    internal IEnumerable<(double From, double To, double Flow, double NextFlow, bool CrossesFace)> DrainageEdges() =>
-        _geomorphology?.DrainageEdges() ?? [];
-
-    internal IEnumerable<(Double3 Start, Double3 End, SurfaceLiquid Liquid, double Flow, double Ice)> RunoffSegments() =>
-        _geomorphology?.RunoffSegments() ?? [];
-
-    internal double InspectChannelIncision(Double3 up) => _geomorphology?.InspectChannelIncision(up) ?? 0;
-
-    public PlanetLiquid? LiquidAt(Double3 up) => ReservoirAt(up)?.Liquid;
-
-    public LiquidReservoir? ReservoirAt(Double3 up)
-    {
-        var inland = _geomorphology?.Hydrology?.ReservoirAt(up);
-        if (LiquidRadius is not double ocean || inland is { Liquid.Radius: var radius } && radius >= ocean)
-            return inland;
-        var species = Class == PlanetClass.Lava ? SurfaceLiquid.Lava : SurfaceLiquid.Water;
-        return new(new(species, LiquidLandform.Sea, 0), new(species, ocean, LiquidLandform.Sea));
-    }
-
-    public bool HasLiquidReservoirs => LiquidRadius.HasValue || Hydrology is { Basins.Count: > 0 } or { Reaches.Count: > 0 };
+    public PlanetLiquid? LiquidAt(Double3 up) => LiquidRadius is double sea
+        ? new(Class == PlanetClass.Lava ? SurfaceLiquid.Lava : SurfaceLiquid.Water, sea, LiquidLandform.Sea)
+        : null;
 
     /// <summary>Planet-local radial gravity in metres per second squared.</summary>
     public Double3 GravityAt(Double3 point)
@@ -228,20 +215,27 @@ public sealed class Planet
         return -point.Unit * (Gravity * ratio * ratio);
     }
 
-    internal PlanetHydrology? Hydrology => _geomorphology?.Hydrology;
-
     public double Height(Double3 up)
     {
         double ground = RegionalHeight(up);
-        if (_geomorphology?.Hydrology is not { } hydrology) return ground;
-        double shaped = hydrology.Shape(up, ground);
-        if (_islands.Length != 0)
-        {
-            // Keep the sparse-island coast stable even when an inland channel reaches it.
-            double allowance = Math.Abs(ground - Relief * Profile.SeaLevel!.Value) * .9;
-            return Math.Clamp(shaped, ground - allowance, ground + allowance);
-        }
-        return shaped;
+        return ground + RockHeight(up, ground);
+    }
+
+    public double RockOutcropHeight(Double3 direction)
+    {
+        var up = direction.Unit;
+        return RockHeight(up, RegionalHeight(up));
+    }
+
+    // Seeded outcrops are part of the radial surface, so heightfield meshes, volumetric
+    // meshes, collision and terrain edits all sample the same solid material.
+    private double RockHeight(Double3 up, double ground)
+    {
+        if (TerrainVersion < RockTerrainVersion || !Profile.Solid) return 0;
+        double noise = Noise.Value(up * (Radius / 14), Seed ^ 0x6a09e667f3bcc909UL);
+        double shape = Math.Clamp((noise - .12) / .55, 0, 1);
+        double dry = Profile.SeaLevel is double sea ? SmoothStep(-1, 2, ground - Relief * sea) : 1;
+        return Math.Min(5, Radius * .03) * shape * (2 - shape) * dry;
     }
 
     private double RegionalHeight(Double3 up)
@@ -350,10 +344,120 @@ public sealed class Planet
     {
         if (!Profile.Solid) return new(.78f);
 
-        double tone = .48 + .45 * Noise.Value(up * 16, Seed + 51) + altitude / Math.Max(1, Relief) * .46;
+        // Broad seeded regions remain coherent from orbit to the ground; finer variation and
+        // elevation still separate adjacent facets without changing the underlying geometry.
+        double region = Noise.Value(up * 3.5, Seed + 52);
+        double detail = Noise.Value(up * 16, Seed + 51);
+        double tone = .48 + .34 * region + .23 * detail + altitude / Math.Max(1, Relief) * .38;
         var color = Vector3.Lerp(Profile.Low, Profile.High, (float)Math.Clamp(tone, 0, 1));
-        var strata = Profile.Deep * (float)(.86 + .13 * Math.Sin(depth * 2.1 + altitude * .3));
-        return Vector3.Lerp(color, strata, (float)Math.Clamp((depth - .35) / 5, 0, .93));
+        if (TerrainVersion >= RockTerrainVersion && depth < 1)
+        {
+            float rock = (float)(SmoothStep(.08, .55, RockHeight(up, altitude)) * (1 - SmoothStep(.1, 1, depth)));
+            color = Vector3.Lerp(color, Vector3.Lerp(Profile.Deep, new(.43f, .40f, .35f), .42f), rock);
+        }
+        var stratum = StratumAt(up, depth);
+        var layerColor = StratumColor(stratum.Material);
+        double blend = SmoothStep(.18, .72, depth - stratum.TopDepth);
+        return Vector3.Lerp(color, layerColor, (float)blend);
+    }
+
+    public GeologicalMaterialType InferGeologicalMaterial(Double3 direction, double depth)
+    {
+        return StratumAt(direction, depth).Material;
+    }
+
+    public GeologicalStratum StratumAt(Double3 direction, double depth)
+    {
+        if (!double.IsFinite(depth)) throw new ArgumentOutOfRangeException(nameof(depth));
+        var up = direction.Unit;
+        double surfaceLayer = 1.1 + .55 * Noise.Value(up * 4, Seed + 724);
+        if (depth < surfaceLayer)
+            return new(GeologicalMaterialType.Regolith, 0, surfaceLayer, .22);
+
+        var family = _geomorphology?.ProvinceFamilyAt(up) ?? GeologicalProvinceFamily.Craton;
+        double buried = depth - surfaceLayer;
+        double variation = (Noise.Value(up * 5, Seed + 727) + 1) * .5;
+        double period, top, bottom;
+        int band;
+        switch (family)
+        {
+            case GeologicalProvinceFamily.Sedimentary:
+            case GeologicalProvinceFamily.FluvialResidual:
+                period = 3.5 + 2.5 * variation;
+                band = (int)Math.Floor(buried / period);
+                top = surfaceLayer + band * period;
+                bottom = top + period;
+                return new(band % 4 == 3 ? GeologicalMaterialType.Crust : GeologicalMaterialType.Sediment,
+                    top, bottom, band % 4 == 3 ? .68 : .34);
+
+            case GeologicalProvinceFamily.Volcanic:
+                period = 3 + 2 * variation;
+                band = (int)Math.Floor(buried / period);
+                top = surfaceLayer + band * period;
+                bottom = top + period;
+                return new(band % 3 == 0 ? GeologicalMaterialType.Volcanic : GeologicalMaterialType.Basalt,
+                    top, bottom, band % 3 == 0 ? .52 : .82);
+
+            case GeologicalProvinceFamily.Impact:
+                period = 9 + 12 * variation;
+                if (buried < period) return new(GeologicalMaterialType.ImpactBreccia, surfaceLayer,
+                    surfaceLayer + period, .46);
+                buried -= period;
+                band = (int)Math.Floor(buried / 16);
+                top = surfaceLayer + period + band * 16;
+                return new(band % 2 == 0 ? GeologicalMaterialType.Basalt : GeologicalMaterialType.Crust,
+                    top, top + 16, .76);
+
+            case GeologicalProvinceFamily.Cryogenic:
+                period = 24 + 32 * variation;
+                if (buried < period) return new(GeologicalMaterialType.Ice, surfaceLayer,
+                    surfaceLayer + period, .18);
+                return new(GeologicalMaterialType.Crust, surfaceLayer + period,
+                    double.MaxValue, .72);
+
+            case GeologicalProvinceFamily.Aeolian:
+                period = 7 + 11 * variation;
+                if (buried < period) return new(GeologicalMaterialType.Sediment, surfaceLayer,
+                    surfaceLayer + period, .28);
+                return new(GeologicalMaterialType.Crust, surfaceLayer + period,
+                    double.MaxValue, .68);
+
+            case GeologicalProvinceFamily.Orogenic:
+                return new(GeologicalMaterialType.Granite, surfaceLayer,
+                    double.MaxValue, .92);
+
+            case GeologicalProvinceFamily.Extensional:
+                period = 11 + 9 * variation;
+                band = (int)Math.Floor(buried / period);
+                top = surfaceLayer + band * period;
+                return new(band % 2 == 0 ? GeologicalMaterialType.Basalt : GeologicalMaterialType.Crust,
+                    top, top + period, .78);
+
+            default:
+                period = 14 + 10 * variation;
+                band = (int)Math.Floor(buried / period);
+                top = surfaceLayer + band * period;
+                return new(band % 3 == 1 ? GeologicalMaterialType.Granite : GeologicalMaterialType.Crust,
+                    top, top + period, .84);
+        }
+    }
+
+    private Vector3 StratumColor(GeologicalMaterialType material) => material switch
+    {
+        GeologicalMaterialType.Regolith => Vector3.Lerp(Profile.Low, Profile.Deep, .42f),
+        GeologicalMaterialType.Basalt => new(.29f, .27f, .30f),
+        GeologicalMaterialType.Granite => new(.53f, .48f, .42f),
+        GeologicalMaterialType.Sediment => new(.62f, .43f, .28f),
+        GeologicalMaterialType.Ice => new(.68f, .83f, .91f),
+        GeologicalMaterialType.ImpactBreccia => new(.48f, .35f, .34f),
+        GeologicalMaterialType.Volcanic => new(.38f, .22f, .27f),
+        _ => Profile.Deep
+    };
+
+    private static double SmoothStep(double a, double b, double value)
+    {
+        double t = Math.Clamp((value - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
     }
 }
 

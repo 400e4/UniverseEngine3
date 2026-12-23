@@ -42,12 +42,11 @@ void main() {
             liquidKind == 5.0 ? vec3(.06,.34,.56) :
             liquidKind == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
         albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
-        albedo *= facetTint;
     }
+    albedo *= facetTint;
     vec3 color = albedo*(direct+diffuse+lamp);
     if (frame.celestial.x > 0.0)
         color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));
-    if (material.a == 2.0) color += albedo*.023;
     if (material.a == 1.0 || material.a >= 3.0) {
         float facing = dot(n,view);
         bool underwater = frame.liquid.w > 0;
