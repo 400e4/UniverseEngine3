@@ -33,7 +33,8 @@ void main() {
     vec3 view = normalize(-relative);
     float distance = length(relative);
     float waterDetail = 1.0-smoothstep(.35,1.6,length(fwidth(relative*.51)));
-    float polar = dot(radial,n);
+    vec3 lightingNormal = material.a == 0.0 ? radial : n;
+    float polar = dot(radial,lightingNormal);
     float outdoor = clamp(.43 + .57*polar,.05,1);
     float headlamp = pow(max(0,dot(-view,frame.forward.xyz)),9) * exp(-distance*.09) * max(0,dot(n,view));
     vec3 lamp = vec3(.31,.38,.48)*headlamp;
@@ -41,7 +42,7 @@ void main() {
     vec3 skyLight = diffuseIllumination(point);
     float radius = length(point);
     float overcast = overcastTransmission(radius,frame.lowCloud)*overcastTransmission(radius,frame.highCloud);
-    vec3 direct = sunLight*(overcast*max(0,dot(n,sun))/pi);
+    vec3 direct = sunLight*(overcast*max(0,dot(lightingNormal,sun))/pi);
     vec3 diffuse = skyLight*outdoor;
     float depth = max(liquidDepth,0.0);
     vec3 albedo = pow(material.rgb,vec3(2.2));
@@ -58,7 +59,7 @@ void main() {
             liquidKind == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
         albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
     }
-    albedo *= facetTint;
+    albedo *= material.a == 0.0 ? 1.0 : facetTint;
     vec3 color = albedo*(direct+diffuse+lamp);
     if (frame.celestial.x > 0.0)
         color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));
