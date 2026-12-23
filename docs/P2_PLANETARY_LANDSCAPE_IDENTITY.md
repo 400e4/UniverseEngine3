@@ -1,4 +1,4 @@
-# P2 — Planetary Landscape Identity
+# P2 ??? Planetary Landscape Identity
 
 ## Implementation record
 
@@ -166,10 +166,10 @@ The renderer now interpolates generated terrain albedo across each triangle's ve
 colors rather than holding one material color flat across the face. Liquid and prop
 materials remain constant per face. A repeated 9 km capture is softer, but aliasing
 and an obvious central LOD transition remain, so the visual acceptance is still unmet.
-- Geomorphology verifier reports v10 median peak-to-peak relief of 76.0 m at 600 m
-  extent and 727.5 m at 140 km extent for the seed 19 Earth-radius Terran sample.
+- Geomorphology verifier reports v10 median peak-to-peak relief of 76.6 m at 600 m
+  extent and 739.6 m at 140 km extent for the seed 19 Earth-radius Terran sample.
   The v4 comparison values were 56.2 m and 573.6 m. Terrain construction measured
-  37.4 ms and 3.79 MiB allocated for v10 in that verifier run. These measurements
+  37.5 ms and 3.79 MiB allocated for v10 in the latest verifier run. These measurements
   cover generator construction and height samples, not full rendering performance.
 - Matched Vulkan captures were rendered on an NVIDIA GeForce GTX 1050 at 1280x770,
   seed 19, Earth-radius Terran, fixed direction 15.230053,-132.445507, orbit altitude
