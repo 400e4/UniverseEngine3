@@ -102,7 +102,7 @@ The standalone `Planet.Create` overload uses a body seed to select a profile and
 
 Distant unmodified quadtree tiles use heightfield meshes. Nearby and modified tiles sample the same implicit field used by collision. Sphere and capsule brushes support excavation and deposition. The volumetric mesher conforms to shared 2:1 boundaries and retains modified terrain through camera transitions. Workers build edited terrain meshes from immutable edit snapshots.
 
-New worlds use terrain version 9: seeded rock outcrops are part of the terrain height and density field, so they participate in collision and terrain edits. Worlds with saved edits keep their recorded generator version; older versions retain their decorative stone props. Use `--no-session --terrain-v9` to preview the new generation without loading or changing a saved world.
+New worlds use terrain version 10. It retains v9 solid rock outcrops and adds seed-stable analytic volcanic cones and flat-topped mesas to the shared terrain field. Their geological activity, gravity, sediment and wind proxies influence occurrence and scale. Rendering, collision, surface queries, and edits sample the same field. Worlds with saved edits keep their recorded generator version; v9 remains available with `--terrain-v9`, while v10 can be previewed with `--no-session --terrain-v10`.
 
 `--rock-preview` starts a standalone surface view near a strong outcrop and automatically disables session loading and saving. Add `--capture captures/rock.ppm` for a repeatable render, for example `dotnet run --project Desktop -c Release -- --seed 19 --rock-preview --capture captures/rock.ppm`.
 

@@ -61,6 +61,27 @@ public sealed class VulkanPlanetRenderer : IDisposable
     public bool CoversSurface(Double3 eye, double margin = 0) => _surfaceVisible &&
         (eye.Unit - _surfaceCenter.Unit).Length * _terrain.Planet.Radius < 16 - margin;
     public int TileCount => _visible.Length;
+    public int EnvironmentalObjectCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (var key in _visible) count += _meshes[key].EnvironmentalObjectCount;
+            return count;
+        }
+    }
+    public void InvalidateEnvironmentalSurface()
+    {
+        CancelTileBuild();
+        foreach (var tile in _meshes.Values) _device.DisposeWhenIdle(tile.Buffer);
+        _meshes.Clear();
+        _visible = [];
+        _wanted = [];
+        _wantedInputs = [];
+        _ready = null;
+        _lastRevision = -1;
+        _publishedTerrainRevision = -1;
+    }
     public int VolumeTileCount => _visible.Count(tile => tile.Volume);
     public int DeepestLevel { get; private set; }
     public Double3 InspectionDirection { get; private set; } = Double3.XAxis;
@@ -74,7 +95,8 @@ public sealed class VulkanPlanetRenderer : IDisposable
     public int PublishedTerrainRevision => _publishedTerrainRevision;
     public int TransitionCellCount { get; private set; }
 
-    private sealed record GpuMesh(Double3 Origin, DeviceBuffer Buffer, uint Count, float Radius);
+    private sealed record GpuMesh(Double3 Origin, DeviceBuffer Buffer, uint Count, float Radius,
+        int EnvironmentalObjectCount);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Frame(Matrix4x4 ViewProjection, Vector4 Right, Vector4 Up, Vector4 Forward,
@@ -132,6 +154,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
     private AtmosphereUniform _atmosphere;
     public double SunElevation { get; init; } = 39;
     public bool CloudsEnabled { get; init; } = true;
+    public bool AtmosphereEnabled { get; init; } = true;
     public CelestialView? SystemView { get; set; }
 
     public VulkanPlanetRenderer(GraphicsDevice device, TerrainState terrain)
@@ -365,7 +388,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
         var buffer = _device.ResourceFactory.CreateBuffer(new(Math.Max(VertexStride,count*VertexStride),BufferUsage.VertexBuffer));
         if (count > 0) _device.UpdateBuffer(buffer,0,mesh.Vertices);
         float radius = MathF.Sqrt(mesh.Vertices.Length == 0 ? 0 : mesh.Vertices.Max(vertex => vertex.Position.LengthSquared()));
-        _meshes.Add(key,new(mesh.Origin,buffer,count,radius));
+        _meshes.Add(key,new(mesh.Origin,buffer,count,radius,mesh.EnvironmentalObjectCount));
     }
 
     private static int CountTransitions(PatchEdgeStitches edges) =>
@@ -554,7 +577,7 @@ public sealed class VulkanPlanetRenderer : IDisposable
             var (sin, cos) = Math.SinCos(body.Rotation);
             _discCandidates[count++] = new(distance, new(new(direction.Float, (float)radius),
                 new(body.ToStar.Float, body.Luminous ? 2 : body.Banded ? 1 : 0), new(body.Color, body.Seed),
-                new((float)sin, (float)cos, body.HasAtmosphere ? 1 : 0, 0)));
+                new((float)sin, (float)cos, AtmosphereEnabled && body.HasAtmosphere ? 1 : 0, 0)));
         }
         Array.Sort(_discCandidates, 0, count);
         for (int i = 0; i < count; i++) _skyDiscs[i] = _discCandidates[i].Disc;

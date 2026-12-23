@@ -29,12 +29,14 @@ try
         Console.WriteLine(string.Join(", ", Enum.GetNames<PlanetClass>()));
         Console.WriteLine("--atmosphere-reference <Earth|Mars|Venus|Titan|Jupiter|Neptune>  --sun-elevation <degrees>  --view-elevation <degrees>");
         Console.WriteLine("--clear-skies  --orbit-altitude <metres above the reference radius>");
-        Console.WriteLine("--terrain-v4  --terrain-v5  --terrain-v6  --terrain-v7  --terrain-v8  --terrain-v9  --terrain-comparison <latitude,longitude> (standalone fixed-camera orbit)");
+        Console.WriteLine("--terrain-v4  --terrain-v5  --terrain-v6  --terrain-v7  --terrain-v8  --terrain-v9  --terrain-v10  --terrain-comparison <latitude,longitude> (standalone fixed-camera orbit)");
         Console.WriteLine("--geomorph-maps <directory> (headless diagnostic layers)");
         Console.WriteLine("--verify-terrain");
         Console.WriteLine("--terrain-slice <file.json> (headless field, LOD and liquid inspection)");
+        Console.WriteLine("--landing-biome <BiomeId> selects a deterministic safe surface site; options: " + string.Join(", ", Enum.GetNames<BiomeId>()));
         Console.WriteLine("--no-session (skip world save and restore for this run)");
         Console.WriteLine("--rock-preview (start near a generated outcrop without loading or saving a session)");
+        Console.WriteLine("--monochrome-terrain (neutral terrain; disables surface assets, colors, atmosphere, and clouds)");
         SystemCommands.PrintHelp();
         return 0;
     }
@@ -58,6 +60,12 @@ try
     var worldSession = new WorldSession(selection, initialMode);
     var body = CreateBody(selection, options.ComparisonDirection.HasValue
         ? (options.TerrainVersion ?? Planet.GeneratorVersion) : null);
+    body.MonochromeTerrainEnabled = options.MonochromeTerrain;
+    if (options.MonochromeTerrain)
+    {
+        body.EnvironmentalColorsEnabled = false;
+        body.EnvironmentalObjectsEnabled = false;
+    }
     if (options.GeomorphologyMaps is string maps)
     {
         GeomorphologyMaps.Write(body, maps);
@@ -82,11 +90,18 @@ try
             GraphicsBackend.Vulkan);
         Console.WriteLine($"{device.BackendType} · {device.DeviceName} · {body.Class} · seed {body.Seed} · radius {body.Radius:N0} m");
         Console.WriteLine($"Atmosphere: {profile.Air.ReferencePressure:G5} Pa · Sun elevation {options.SunElevation:G4}° at landing");
+        if (body.Profile.Solid)
+        {
+            var environment = PlanetEnvironment.Sample(body, body.Landing.Unit);
+            var direction = body.Landing.Unit;
+            Console.WriteLine($"Landing environment: {environment.PrimaryBiome} · suitability {environment.BiologicalSuitability:F2} · moisture {environment.Moisture:F2} · direction ({direction.X:F3},{direction.Y:F3},{direction.Z:F3})");
+        }
         using var gui = new ImGuiRenderer(device,device.MainSwapchain.Framebuffer.OutputDescription,window.Width,window.Height);
         PlanetBrowser.Style(gui);
         Action<CommandList> overlay = commands => gui.Render(device,commands);
         using var renderer = new VulkanPlanetRenderer(device,terrain)
-            { SunElevation = options.SunElevation, CloudsEnabled = !options.ClearSkies };
+            { SunElevation = options.SunElevation, CloudsEnabled = !options.ClearSkies && !options.MonochromeTerrain,
+                AtmosphereEnabled = !options.MonochromeTerrain };
         var localStar = new LocalStarSimulation();
         var visited = new Dictionary<WorldSelection,TerrainState> { [selection] = terrain };
         FlightSystem? flightScene = initialSystem is null ? null : new(initialSystem);
@@ -104,10 +119,22 @@ try
             }
         };
         var walker = new Walker(terrain);
+        if (options.LandingBiome is { } landingBiome)
+        {
+            var direction = body.FindLandingDirection(landingBiome);
+            body.EnvironmentalLandingDirection = direction;
+            var point = body.Surface(direction);
+            var heading = (body.Heading - direction * Double3.Dot(body.Heading, direction)).Unit;
+            walker = new Walker(terrain, point, heading);
+            var environment = PlanetEnvironment.Sample(body, direction);
+            var landingMorphology = body.InspectGeomorphology(direction);
+            Console.WriteLine(FormattableString.Invariant(
+                $"Selected {landingBiome} landing · primary {environment.PrimaryBiome} · weight {environment.Weight(landingBiome):F2} · moisture {environment.Moisture:F2} · slope {landingMorphology?.Slope ?? environment.Slope:F3} · elevation {body.Height(direction):F1} m"));
+        }
         if (options.RockPreview)
         {
             if (!profile.Solid || body.TerrainVersion < Planet.RockTerrainVersion)
-                throw new ArgumentException("--rock-preview requires a solid version 9 terrain world.");
+                throw new ArgumentException($"--rock-preview requires a solid terrain world at version {Planet.RockTerrainVersion} or later.");
             var radial = body.Landing.Unit;
             var east = Double3.Cross(radial, body.Heading).Unit;
             Double3 target = radial;
@@ -124,13 +151,13 @@ try
             if (strongest < .2) throw new InvalidOperationException("No visible outcrop near the landing site for this seed.");
             var targetPoint = body.Surface(target);
             var heading = (body.Heading - target * Double3.Dot(body.Heading, target)).Unit;
-            var start = body.Surface(targetPoint - heading * 8);
-            var toward = targetPoint - start;
-            walker = new Walker(terrain, start, toward);
-            double elevation = Math.Atan2(Double3.Dot(targetPoint - walker.Eye, walker.Up),
-                Math.Max(.001, (targetPoint - walker.Eye - walker.Up * Double3.Dot(targetPoint - walker.Eye, walker.Up)).Length));
+            var previewEye = targetPoint + target * 22 + heading * 26;
+            var toward = targetPoint - previewEye;
+            var tangent = toward - target * Double3.Dot(toward, target);
+            walker = new Walker(terrain, previewEye, tangent.Unit);
+            double elevation = Math.Atan2(Double3.Dot(toward, target), tangent.Length);
             walker.Aim(0, elevation - walker.Pitch);
-            Console.WriteLine(FormattableString.Invariant($"Rock preview: outcrop {strongest:F2} m, camera distance {(targetPoint-walker.Eye).Length:F2} m"));
+            Console.WriteLine(FormattableString.Invariant($"Rock preview: outcrop {strongest:F2} m, camera distance {(targetPoint-walker.Eye).Length:F2} m, view elevation {elevation * 180 / Math.PI:F1} deg"));
         }
         if (options.ViewElevation is double viewElevation) walker.Aim(0,viewElevation*Math.PI/180-walker.Pitch);
         if (options.MineDemo)
@@ -152,6 +179,7 @@ try
         float miningPulse = 0;
         var clock = Stopwatch.StartNew();
         var measurement = new FrameMeasurement();
+        var descentMeasurement = new FrameMeasurement();
         double? miningStarted = null;
         bool descentTrace = Environment.GetEnvironmentVariable("PLANETFALL_DESCENT_TRACE") == "1";
         double? descentTraceStart = null;
@@ -286,6 +314,7 @@ try
             bool descendHeld = !systemPreview && window.Focused && !waitForDescentRelease && (keyboardDescent || pointerDescent);
             if (descentTrace && (descentTraceStart.HasValue || renderer.Ready))
             {
+                if (!descentTraceStart.HasValue) descentMeasurement.Reset(clock.Elapsed.TotalMilliseconds);
                 descentTraceStart ??= now;
                 descendHeld = true;
             }
@@ -444,9 +473,13 @@ try
             {
                 Console.WriteLine(FormattableString.Invariant($"Descent trace {now-traceStart:F1}s altitude={approach?.RemainingAltitude ?? 0:F0}m LOD={renderer.DeepestLevel} patches={renderer.TileCount} volume={renderer.VolumeTileCount} ready={renderer.Ready}"));
                 nextDescentTrace = now + 1;
-                if (approach is null && !orbit) break;
-                if (now-traceStart > 60) break;
+                if (approach is null && !orbit || now-traceStart > 60)
+                {
+                    descentMeasurement.Report(renderer,terrain.Revision,window.Width,window.Height,!options.NoVsync,"descent trace");
+                    break;
+                }
             }
+            if (descentTraceStart.HasValue) descentMeasurement.Record(true,clock.Elapsed.TotalMilliseconds);
             if (descentTraceStart is double captureStart && now-captureStart >= descentCapture * 5 && descentCapture <= 4)
             {
                 Directory.CreateDirectory("artifacts/descent-trace");
@@ -636,7 +669,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     ulong GalaxySeed = 0, uint? BodyId = null, bool SystemPreview = false, bool Flight = false,
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null,
-    string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false)
+    string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false,
+    BiomeId? LandingBiome = null, bool MonochromeTerrain = false)
 {
     public static Options Parse(string[] args)
     {
@@ -695,12 +729,19 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                 case "--orbit": options = options with { Orbit = true }; break;
                 case "--geomorph-maps": options = options with { GeomorphologyMaps = Value() }; break;
                 case "--terrain-slice": options = options with { TerrainSlice = Value() }; break;
+                case "--landing-biome":
+                    string biome = Value();
+                    if (!Enum.TryParse<BiomeId>(biome, true, out var landingBiome) || !Enum.IsDefined(landingBiome))
+                        throw new ArgumentException($"Unknown landing biome '{biome}'.");
+                    options = options with { LandingBiome = landingBiome };
+                    break;
                 case "--terrain-v4": options = options with { TerrainVersion = Planet.LegacyTerrainVersion }; break;
                 case "--terrain-v5": options = options with { TerrainVersion = Planet.RegionalTerrainVersion }; break;
                 case "--terrain-v6": options = options with { TerrainVersion = Planet.InlandTerrainVersion }; break;
                 case "--terrain-v7": options = options with { TerrainVersion = Planet.PreRockTerrainVersion }; break;
-                case "--terrain-v8": options = options with { TerrainVersion = Planet.PreviousGeneratorVersion }; break;
-                case "--terrain-v9": options = options with { TerrainVersion = Planet.GeneratorVersion }; break;
+                case "--terrain-v8": options = options with { TerrainVersion = Planet.PreLandscapeTerrainVersion }; break;
+                case "--terrain-v9": options = options with { TerrainVersion = Planet.PreviousGeneratorVersion }; break;
+                case "--terrain-v10": options = options with { TerrainVersion = Planet.GeneratorVersion }; break;
                 case "--terrain-comparison":
                     var site = Value().Split(',');
                     if (site.Length != 2 ||
@@ -728,6 +769,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                 case "--show-ui": options = options with { ShowUi = true }; break;
                 case "--no-vsync": options = options with { NoVsync = true }; break;
                 case "--no-session": options = options with { NoSession = true }; break;
+                case "--monochrome-terrain": options = options with { MonochromeTerrain = true }; break;
                 case "--rock-preview": options = options with { RockPreview = true, NoSession = true }; break;
                 case "--validation": options = options with { Validation = true }; break;
                 case "--help": case "-h": options = options with { Help = true }; break;

@@ -13,6 +13,9 @@ internal sealed class Geomorphology
 
     private readonly record struct Province(Double3 Center, Double3 Motion, double Level, double Strength);
     private readonly record struct Impact(Double3 Center, double WidthSquared, double Depth, double Age);
+    private readonly record struct Landform(Double3 Center, double RadiusMetres, double HeightMetres, double CalderaMetres);
+    private readonly Landform[] _cones;
+    private readonly Landform[] _mesas;
 
     private struct Node
     {
@@ -39,6 +42,30 @@ internal sealed class Geomorphology
                 Math.Clamp(Math.Pow(9.81 / planet.Gravity, .13), .7, 1.47);
             return new Impact(SeedDirection(i, 292, 62), width * width, .36 + width * 1.8, Roll(i, 295));
         }).ToArray();
+        double scale = Math.Clamp(Math.Sqrt(planet.Radius / 6_371_000), .08, 8);
+        double support = Math.Clamp(Math.Pow(9.81 * geology.Resistance / Math.Max(.05, planet.Gravity), .43), .43, 1.9);
+        double coneChance = Math.Clamp(.08 + .72 * geology.Activity * geology.Activity +
+            .16 * geology.Profile.TidalHeating + (planet.Class == PlanetClass.Lava ? .16 : 0), 0, .92);
+        _cones = planet.TerrainVersion >= Planet.LandscapeTerrainVersion
+            ? Enumerable.Range(0, 13).Where(i => Roll(i, 701) < coneChance).Select(i =>
+        {
+            double radius = Math.Min(planet.Radius * .12,
+                Math.Max(planet.Radius * .04, (180_000 + 220_000 * Roll(i, 702)) * scale));
+            double height = (220 + 1_100 * Roll(i, 703)) * scale * support * geology.Activity;
+            return new Landform(SeedDirection(i, 700, 13), radius, height,
+                height * (.08 + .20 * Roll(i, 704)));
+        }).ToArray() : [];
+        double mesaChance = Math.Clamp(.10 + .30 * geology.WindPotential +
+            .28 * geology.Profile.SedimentAvailability + .14 * geology.Profile.HistoricalWater +
+            (planet.Class == PlanetClass.Desert ? .20 : 0), 0, .78);
+        _mesas = planet.TerrainVersion >= Planet.LandscapeTerrainVersion
+            ? Enumerable.Range(0, 17).Where(i => Roll(i, 711) < mesaChance).Select(i =>
+        {
+            double radius = Math.Min(planet.Radius * .16,
+                Math.Max(planet.Radius * .045, (220_000 + 330_000 * Roll(i, 712)) * scale));
+            double height = (180 + 820 * Roll(i, 713)) * scale * support;
+            return new Landform(SeedDirection(i, 710, 17), radius, height, 0);
+        }).ToArray() : [];
         int nodeCount = 6 * Divisions * Divisions + 2;
         var ids = new Dictionary<Double3, int>(nodeCount);
         _nodes = new Node[nodeCount];
@@ -115,6 +142,7 @@ internal sealed class Geomorphology
         double uplift = relief * (.22 * level + mobile * fault * (compression * .53 - extension * .29));
         double fold = 1 - Math.Abs(Noise.Value(query * 15 + normal * (Double3.Dot(query, normal) * 39), seed + 319));
         double ridge = relief * fault * mobile * compression * (.20 + .30 * fold * fold);
+        if (_planet.Class == PlanetClass.Terran) ridge *= 1.24;
         double plain = Ramp(.02, .38, -level) * (1 - fault);
         double plateau = Ramp(.08, .65, level) * (1 - fault);
         uplift += .11 * plateau - .13 * plain;
@@ -126,7 +154,7 @@ internal sealed class Geomorphology
         double vent = Ramp(.12, .8, Noise.Value(query * 22, seed + 338));
         double volcano = _geology.Activity * _geology.Activity * volcanicField *
             (.12 + relief * (.49 * vent - .34 * Ramp(.71, .96, vent))) *
-            (.88 + .24 * ancientVolcanism);
+            (.88 + .24 * ancientVolcanism) * (_planet.Class == PlanetClass.Lava ? 1.55 : 1);
         double crater = 0;
         foreach (var impact in impacts)
         {
@@ -139,10 +167,19 @@ internal sealed class Geomorphology
             crater += (bowl + rim + central) * impact.Depth * (1 - .55 * impact.Age);
         }
         crater *= _geology.ImpactPreservation * Math.Clamp(support, .6, 1.4) *
-            (.90 + .20 * ancientImpact);
+            (.90 + .20 * ancientImpact) * (_planet.Class == PlanetClass.Airless ? 1.45 : 1);
         double erosion = (ridge + Math.Max(0, uplift)) * (.14 + .32 * mature) / strength *
             Math.Clamp(wind + ice + (liquid != SurfaceLiquid.None ? .65 : 0), 0, 1);
         double glacial = ice * (.13 * plain + .16 * (Noise.Value(query * 17, seed + 358) - ridge));
+        double glacialValley = 0;
+        if (_planet.Class == PlanetClass.Ice && ice > .08)
+        {
+            double valleyWarp = Noise.Value(query * 5, seed + 359) * .04;
+            var valleyDomain = query * (_planet.Radius / 320_000) +
+                new Double3(valleyWarp, -valleyWarp * .7, valleyWarp * .4) * (_planet.Radius / 320_000);
+            double valley = 1 - Ramp(.035, .22, Math.Abs(Noise.Value(valleyDomain, seed + 360)));
+            glacialValley = valley * ice * Ramp(-.25, .35, land) * Math.Min(_scale * .16, 900);
+        }
         double channelWarp = Noise.Value(query * 4, seed + 632) * .075;
         var channelDomain = query * (_planet.Radius / 520_000) +
             new Double3(channelWarp, -channelWarp * .61, channelWarp * .37) * (_planet.Radius / 520_000);
@@ -162,10 +199,32 @@ internal sealed class Geomorphology
             (1 - .35 * mature);
         double rotation = Math.Clamp(86400 / Math.Max(3600, _geology.Inputs.RotationSeconds), .1, 3);
         double jet = (_geology.Inputs.Locked ? up.X : up.Y) * (6 + 6 * rotation) + warp * 2.2;
-        double dunes = wind * plain * .095 * Math.Sin(jet * Math.Tau);
+        double duneWarp = Noise.Value(query * 13, seed + 640) * 1.6;
+        double duneStrength = _planet.Class == PlanetClass.Desert ? .24 : .095;
+        double dunes = wind * plain * duneStrength * Math.Sin(jet * Math.Tau + duneWarp);
         double sediment = plain * (.08 * wind + .09 * mature + .10 * sedimentEpoch);
         double delta = (uplift + ridge + volcano + crater + glacial + dunes + sediment) * _scale -
-            erosion * _scale - fluvial * .72;
+            erosion * _scale - fluvial * .72 - glacialValley;
+        // Deterministic analytic landforms add silhouettes that remain recognizable without
+        // material color. They are sampled into the shared sphere field, never patch-local.
+        foreach (var cone in _cones)
+        {
+            double distance = Math.Sqrt((up - cone.Center).LengthSquared) * _planet.Radius / cone.RadiusMetres;
+            if (distance >= 1) continue;
+            double flank = 1 - Ramp(.02, 1, distance);
+            double caldera = 1 - Ramp(.02, .24, distance);
+            delta += cone.HeightMetres * flank - cone.CalderaMetres * caldera;
+        }
+        double mesaWeight = 0, mesaTarget = delta;
+        foreach (var mesa in _mesas)
+        {
+            double distance = Math.Sqrt((up - mesa.Center).LengthSquared) * _planet.Radius / mesa.RadiusMetres;
+            double mask = 1 - Ramp(.72, 1, distance);
+            if (mask <= mesaWeight) continue;
+            mesaWeight = mask;
+            mesaTarget = _planet.BaseHeight(mesa.Center, regionalOnly: true) + mesa.HeightMetres - baseHeight;
+        }
+        delta = Mix(delta, mesaTarget, mesaWeight);
         GeologicalProvinceFamily provinceFamily;
         if (ice > .55) provinceFamily = GeologicalProvinceFamily.Cryogenic;
         else if (Math.Abs(crater) > .16 && crater < 0 && _geology.Profile.ImpactRetention > .35)
@@ -274,6 +333,17 @@ internal sealed class Geomorphology
             node.Meso, node.Micro, node.Fluvial);
 
         double HeightAt(Double3 offset) => _planet.Height((up + offset * (step / _planet.Radius)).Unit);
+    }
+
+    internal EnvironmentalTerrain EnvironmentAt(Double3 up)
+    {
+        var (a, b, c, d, x, y) = Cell(up);
+        double Blend(float one, float two, float three, float four) => Mix(Mix(one, two, x), Mix(three, four, x), y);
+        var nearest = _nodes[y < .5 ? x < .5 ? a : b : x < .5 ? c : d];
+        return new(_planet.Height(up), Blend(_nodes[a].Uplift,_nodes[b].Uplift,_nodes[c].Uplift,_nodes[d].Uplift),
+            Blend(_nodes[a].Sediment,_nodes[b].Sediment,_nodes[c].Sediment,_nodes[d].Sediment),
+            Blend(_nodes[a].Temperature,_nodes[b].Temperature,_nodes[c].Temperature,_nodes[d].Temperature), nearest.Liquid,
+            Blend(_nodes[a].Roughness,_nodes[b].Roughness,_nodes[c].Roughness,_nodes[d].Roughness));
     }
 
     internal GeologicalProvinceFamily ProvinceFamilyAt(Double3 up)

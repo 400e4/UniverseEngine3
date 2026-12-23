@@ -96,7 +96,8 @@ internal sealed class WorldSession
         .Where(record => record.Selection == selection.Key && record.Edits.Length > 0)
         .Select(VersionOf)
         .Where(version => version is Planet.LegacyTerrainVersion or Planet.RegionalTerrainVersion or
-            Planet.InlandTerrainVersion or Planet.PreRockTerrainVersion or Planet.PreviousGeneratorVersion or Planet.GeneratorVersion)
+            Planet.InlandTerrainVersion or Planet.PreRockTerrainVersion or Planet.PreLandscapeTerrainVersion or
+            Planet.PreviousGeneratorVersion or Planet.GeneratorVersion)
         .DefaultIfEmpty(Planet.GeneratorVersion)
         .Max();
 

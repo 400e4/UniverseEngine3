@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Universe.Generation;
 using Universe.Simulation;
 
@@ -52,6 +52,7 @@ internal readonly record struct TileKey(Patch Patch, bool Volume, int Revision,
 internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector4 Surface, float LiquidDepth = 0, float FacetTint = 1, float ShoreDistance = 100);
 internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 {
+    public int EnvironmentalObjectCount { get; init; }
     internal const int Grid = 16;
     // A tile has 256 cells and emits triangles for every vertical interval. Keep
     // edit-driven shells bounded so malformed or unusually large edits cannot
@@ -69,9 +70,11 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
         var patch = key.Patch;
         var origin = patch.Origin(planet);
         var vertices = new List<Vertex>();
+        int environmentalObjectCount = 0;
         var cutNormals = edits.Length == 0 ? null : new Dictionary<Double3, Vector3>();
         var liquidDepths = new Dictionary<Double3, double>();
         var shoreDistances = new Dictionary<Double3, float>();
+        var groundColors = new Dictionary<Double3, Vector3>();
         const int stride = Grid + 1;
         const int columns = stride * stride;
         var ups = new Double3[columns];
@@ -85,6 +88,7 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             heights[i] = planet.Height(ups[i]);
             surface[i] = new(ups[i] * (planet.Radius + heights[i]), 0, 0);
         }
+        var environmentalLanding = planet.Surface(planet.EnvironmentalLandingDirection);
 
 
         if (key.Volume) BuildVolume();
@@ -321,9 +325,9 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
             }
         }
 
-        if (key.Props && planet.TerrainVersion < Planet.RockTerrainVersion) BuildStones();
-        if (key.Grass) BuildGrass();
-        return new(origin, vertices.ToArray());
+        if (key.Props && planet.Profile.Solid && planet.EnvironmentalObjectsEnabled) BuildStones();
+        if (key.Grass && planet.EnvironmentalObjectsEnabled) BuildGrass();
+        return new(origin, vertices.ToArray()) { EnvironmentalObjectCount = environmentalObjectCount };
 
         void BuildStones()
         {
@@ -356,7 +360,10 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
 
                 void AddStone(Double3 up, ulong shapeSeed, bool boulder)
                 {
-                    if (Patch.AtDirection(up, patch.Level) != patch) return;
+                    if (Patch.AtDirection(up, patch.Level) != patch || planet.RockOutcropHeight(up) > .15) return;
+                    var environment = PlanetEnvironment.Sample(planet, up);
+                    if (Noise.Hash(x, y, patch.Face, shapeSeed + 71) >
+                        Math.Clamp(.18 + environment.RockSuitability * .82, 0, 1)) return;
                     var point = planet.Surface(up);
                     if (planet.LiquidAt(up) is { } liquid && point.Length < liquid.Radius + .2)
                         return;
@@ -364,8 +371,9 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     double sizeRoll = Noise.Hash(x, y, patch.Face, shapeSeed + 3);
                     double size = boulder ? 3.1 + sizeRoll * 3.4 :
                         sizeRoll < .42 ? .28 + sizeRoll * 1.7 : .95 + sizeRoll * 1.55;
+                    size *= 1 + (Noise.Hash(x, y, patch.Face, shapeSeed + 72) - .5) * environment.ObjectScaleVariation;
                     size = Math.Min(size, Math.Min(6.5, planet.Radius * .035));
-                    if ((point - planet.Landing).Length < Math.Max(4, size * 1.5)) return;
+                    if ((point - environmentalLanding).Length < Math.Max(4, size * 1.5)) return;
                     if (edits.Length > 0 && TerrainField.SampleAtAltitude(planet, point - up * .12, -.12, edits) > 0)
                         return;
                     point -= up * size * .12;
@@ -374,36 +382,84 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     if (Noise.Hash(x, y, patch.Face, shapeSeed + 5) < .34)
                         tint *= new Vector3(1.13f, .91f, .78f);
                     int sides = 4 + (int)(Noise.Hash(x, y, patch.Face, shapeSeed + 6) * 4);
-                    Stone(point, up, size, tint, shapeSeed, sides);
+                    var geology = planet.InspectGeomorphology(up)?.ProvinceFamily ?? GeologicalProvinceFamily.Craton;
+                    if (planet.Class is PlanetClass.Ice or PlanetClass.IceGiant || geology == GeologicalProvinceFamily.Cryogenic)
+                        Crystal(point, up, size, tint, shapeSeed);
+                    else if (geology == GeologicalProvinceFamily.Volcanic || planet.Class == PlanetClass.Lava)
+                        Column(point, up, size, tint, shapeSeed, sides + 1);
+                    else if (geology is GeologicalProvinceFamily.Sedimentary or GeologicalProvinceFamily.Aeolian)
+                        Layered(point, up, size, tint, shapeSeed, sides);
+                    else
+                        Stone(point, up, size, tint, shapeSeed, sides);
+                    environmentalObjectCount++;
                 }
             }
         }
 
         void BuildGrass()
         {
-            if (planet.Class is not (PlanetClass.Terran or PlanetClass.Ocean)) return;
+            if (!planet.Profile.Solid) return;
             int detailLevel = PropCellLevel();
             var (startX, endX, startY, endY) = CellRange(detailLevel);
             ulong seed = planet.Seed ^ 0xbb67ae8584caa73bUL;
-            float density = planet.Class == PlanetClass.Terran ? .68f : .28f;
-            var baseColor = planet.Class == PlanetClass.Terran ?
-                new Vector3(.19f, .43f, .12f) : new Vector3(.16f, .38f, .20f);
+            float classDensity = planet.Class == PlanetClass.Terran ? .92f : .48f;
             for (int y = startY; y <= endY; y++)
             for (int x = startX; x <= endX; x++)
             {
                 var cellSeed = Noise.Mix(seed ^ (ulong)x ^ ((ulong)y << 21) ^ ((ulong)patch.Face << 42));
                 var cell = new Patch(patch.Face, detailLevel, x, y);
+                // Trees use their own sparse 4x4 lattice. Their placement does not depend
+                // on whether a nearby grass blade happened to pass its density test.
+                for (int treeIndex = 0; treeIndex < 16; treeIndex++)
+                {
+                    double tu = ((treeIndex & 3) + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)treeIndex + 410)) / 4;
+                    double tv = ((treeIndex >> 2) + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)treeIndex + 450)) / 4;
+                    var treeUp = cell.Direction(tu, tv);
+                    if (Patch.AtDirection(treeUp, patch.Level) != patch || planet.RockOutcropHeight(treeUp) > .15) continue;
+                    var treeEnvironment = PlanetEnvironment.Sample(planet, treeUp);
+                    double forest = treeEnvironment.Weight(BiomeId.Forest);
+                    double grove = .30 + .70 * Noise.Value(treeUp * 5.1, planet.Seed + 0x3c6ef372);
+                    double plantSuitability = treeEnvironment.BiologicalSuitability * Math.Clamp(
+                        .14 + .68 * forest + .32 * treeEnvironment.Weight(BiomeId.DryGrasslands) +
+                        .20 * treeEnvironment.Weight(BiomeId.TemperatePlain) +
+                        .45 * treeEnvironment.Weight(BiomeId.AridDesert), 0, 1) *
+                        Math.Clamp(.25 + treeEnvironment.Moisture, .15, 1);
+                    var species = FloraCatalog.Select(planet, treeEnvironment,
+                        Noise.Hash(x, y, patch.Face, cellSeed + (ulong)treeIndex + 492));
+                    double treeSuitability = plantSuitability * (species.Morphology switch
+                    {
+                        FloraMorphology.Shrub => .75,
+                        FloraMorphology.Succulent => .90,
+                        _ => 1
+                    });
+                    if (treeSuitability < .08 || Noise.Hash(x, y, patch.Face, cellSeed + (ulong)treeIndex + 490) >
+                        Math.Clamp(treeSuitability * grove * .32, 0, .24)) continue;
+                    var treePoint = planet.Surface(treeUp);
+                    if ((treePoint - environmentalLanding).Length < 36 ||
+                        planet.LiquidAt(treeUp) is { } bodyLiquid && treePoint.Length < bodyLiquid.Radius + .2 ||
+                        edits.Any(edit => (treePoint - edit.BoundsCenter).Length < edit.BoundsRadius + 2)) continue;
+                    Tree(treePoint, treeUp, Noise.Mix(cellSeed + (ulong)treeIndex + 500), grove,
+                        treeEnvironment.ObjectScaleVariation, species);
+                    environmentalObjectCount++;
+                }
                 for (int blade = 0; blade < 64; blade++)
                 {
-                    if (Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade) > density) continue;
+                    if (Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade) > classDensity) continue;
                     int gx = blade & 7, gy = blade >> 3;
                     double u = (gx + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade + 80)) / 8;
                     double v = (gy + .18 + .64 * Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade + 160)) / 8;
                     var up = cell.Direction(u, v);
                     if (Patch.AtDirection(up, patch.Level) != patch) continue;
                     if (planet.RockOutcropHeight(up) > .15) continue;
+                    var environment = PlanetEnvironment.Sample(planet, up);
+                    // Smooth, seeded patches form groves and clearings. Hash-based selection
+                    // remains stable across patch order and LOD streaming.
+                    double cluster = .34 + .66 * Noise.Value(up * 6.2, planet.Seed + 0x6a09e667);
+                    if (Noise.Hash(x, y, patch.Face, cellSeed + (ulong)blade + 901) >
+                        environment.VegetationSuitability * cluster)
+                        continue;
                     var point = planet.Surface(up);
-                    if ((point - planet.Landing).Length < 4) continue;
+                    if ((point - environmentalLanding).Length < 4) continue;
                     if (planet.LiquidAt(up) is { } liquid && point.Length < liquid.Radius + .2) continue;
                     if (edits.Length > 0 && TerrainField.SampleAtAltitude(planet, point - up * .12, -.12, edits) > 0)
                         continue;
@@ -428,11 +484,17 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     point = anchored;
 
                     ulong tuftSeed = Noise.Mix(cellSeed + (ulong)blade * 67);
+                    double sampledTemperature = environment.TemperatureKelvin;
+                    double sampledMoisture = environment.Moisture;
+                    var baseColor = sampledTemperature < 255 ? new Vector3(.62f,.68f,.64f) :
+                        sampledMoisture < .28 ? new Vector3(.54f,.38f,.13f) :
+                        sampledMoisture > .68 ? new Vector3(.10f,.39f,.16f) : new Vector3(.25f,.46f,.12f);
                     double height = Math.Min(.38 + .92 * Noise.Hash(x, y, patch.Face, tuftSeed), planet.Radius * .012);
                     var color = baseColor * (float)(.78 + .48 * Noise.Hash(x, y, patch.Face, tuftSeed + 1));
                     if (Noise.Hash(x, y, patch.Face, tuftSeed + 2) < .08)
                         color = Vector3.Lerp(color, new(.64f, .58f, .19f), .45f);
                     Grass(point, up, height, color, tuftSeed);
+                    environmentalObjectCount++;
                 }
             }
         }
@@ -460,6 +522,85 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 float shade = (float)(.78 + .34 * Noise.Hash(i, 5, 0, shapeSeed));
                 PropTriangle(top, ring[i], ring[next], point, color * shade);
                 PropTriangle(bottom, ring[next], ring[i], point, color * shade * .82f);
+            }
+        }
+
+        void Layered(Double3 point, Double3 up, double size, Vector3 color, ulong shapeSeed, int sides)
+        {
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var across = Double3.Cross(up, axis).Unit;
+            double rotation = Noise.Hash(0, 21, 0, shapeSeed) * Math.Tau;
+            ReadOnlySpan<double> levels = [0, .20, .24, .44, .48, .64, .69, .78];
+            ReadOnlySpan<double> radii = [.56, .68, .52, .63, .45, .54, .34, .30];
+            var rings = new Double3[levels.Length, sides];
+            for (int layer = 0; layer < levels.Length; layer++)
+            for (int i = 0; i < sides; i++)
+            {
+                double angle = rotation + Math.Tau * i / sides;
+                double irregularity = .9 + .18 * Noise.Hash(i, layer, 0, shapeSeed);
+                rings[layer, i] = point + up * (size * levels[layer]) +
+                    (axis * Math.Cos(angle) + across * Math.Sin(angle)) * (size * radii[layer] * irregularity);
+            }
+            for (int layer = 0; layer < levels.Length - 1; layer++)
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                var shade = color * (float)(layer % 2 == 0 ? .88 : 1.08);
+                PropTriangle(rings[layer, i], rings[layer, next], rings[layer + 1, next], point, shade);
+                PropTriangle(rings[layer, i], rings[layer + 1, next], rings[layer + 1, i], point, shade);
+            }
+        }
+
+        void Column(Double3 point, Double3 up, double size, Vector3 color, ulong shapeSeed, int sides)
+        {
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var across = Double3.Cross(up, axis).Unit;
+            double rotation = Noise.Hash(0, 22, 0, shapeSeed) * Math.Tau;
+            double lean = (Noise.Hash(0, 23, 0, shapeSeed) - .5) * .18;
+            var bottom = new Double3[sides];
+            var top = new Double3[sides];
+            for (int i = 0; i < sides; i++)
+            {
+                double angle = rotation + Math.Tau * i / sides;
+                var radial = axis * Math.Cos(angle) + across * Math.Sin(angle);
+                double radius = size * (.43 + .10 * Noise.Hash(i, 0, 0, shapeSeed));
+                bottom[i] = point + radial * radius;
+                top[i] = point + up * size * (.85 + .22 * Noise.Hash(i, 1, 0, shapeSeed)) +
+                    radial * radius * .78 + axis * (size * lean);
+            }
+            var cap = point + up * size;
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                var shade = color * (float)(.82 + .32 * Noise.Hash(i, 2, 0, shapeSeed));
+                PropTriangle(bottom[i], bottom[next], top[next], point, shade);
+                PropTriangle(bottom[i], top[next], top[i], point, shade);
+                PropTriangle(cap, top[i], top[next], point, shade * 1.12f);
+            }
+        }
+
+        void Crystal(Double3 point, Double3 up, double size, Vector3 color, ulong shapeSeed)
+        {
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var across = Double3.Cross(up, axis).Unit;
+            for (int crystal = 0; crystal < 3; crystal++)
+            {
+                double angle = Noise.Hash(crystal, 0, 0, shapeSeed) * Math.Tau;
+                var radial = axis * Math.Cos(angle) + across * Math.Sin(angle);
+                double offset = crystal == 0 ? 0 : size * .23;
+                double height = size * (crystal == 0 ? 1.25 : .62 + .22 * Noise.Hash(crystal, 1, 0, shapeSeed));
+                double radius = size * (crystal == 0 ? .24 : .17);
+                var center = point + radial * offset;
+                var ring = new Double3[5];
+                for (int i = 0; i < ring.Length; i++)
+                {
+                    double theta = Math.Tau * i / ring.Length + angle;
+                    ring[i] = center + (axis * Math.Cos(theta) + across * Math.Sin(theta)) * radius;
+                }
+                var tip = center + up * height;
+                for (int i = 0; i < ring.Length; i++)
+                    PropTriangle(tip, ring[i], ring[(i + 1) % ring.Length], point,
+                        color * (float)(.72 + .42 * Noise.Hash(i, crystal, 1, shapeSeed)));
             }
         }
 
@@ -499,6 +640,91 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                     var normal = (up * .78 + outward * .62).Unit.Float;
                     GrassTriangle(center, tip + up * height * .045, tip - up * height * .045,
                         normal, petalColor);
+                }
+            }
+        }
+
+        void Tree(Double3 point, Double3 up, ulong treeSeed, double grove, double scaleVariation,
+            FloraSpecies species)
+        {
+            double heightScale = 1 + (Noise.Hash(0, 9, 0, treeSeed) - .5) * scaleVariation;
+            double familyHeight = species.Morphology switch
+            {
+                FloraMorphology.Shrub => 1.0 + 1.8 * Noise.Hash(0, 7, 0, treeSeed),
+                FloraMorphology.Fungus => 1.2 + 2.2 * Noise.Hash(0, 7, 0, treeSeed),
+                FloraMorphology.Succulent => 1.5 + 1.4 * Noise.Hash(0, 7, 0, treeSeed),
+                _ => 4 + 5.5 * Noise.Hash(0, 7, 0, treeSeed)
+            };
+            double height = Math.Min(familyHeight * species.HeightScale * heightScale,
+                planet.Radius * .0000018);
+            double crown = height * species.CrownScale * (species.Morphology switch
+            {
+                FloraMorphology.Shrub => .44,
+                FloraMorphology.Succulent => .55,
+                _ => .28
+            });
+            var axis = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+            var side = Double3.Cross(up, axis).Unit;
+            var basePoint = point + up * .04;
+            double trunkFraction = species.Morphology switch
+            {
+                FloraMorphology.Shrub => .30,
+                FloraMorphology.Fungus => .44,
+                FloraMorphology.Succulent => .78,
+                _ => .52
+            };
+            var trunkTop = basePoint + up * height * trunkFraction;
+            var trunkA = basePoint - axis * crown * .14;
+            var trunkB = basePoint + axis * crown * .14;
+            var trunkC = trunkTop + axis * crown * .10;
+            var trunkD = trunkTop - axis * crown * .10;
+            var bark = new Vector3(.27f,.16f,.085f);
+            PropTriangle(trunkA, trunkB, trunkC, point, bark);
+            PropTriangle(trunkA, trunkC, trunkD, point, bark * 1.12f);
+            var foliage = species.FoliageColor * (float)(grove > .62 ? 1 : .82);
+            double rotation = Noise.Hash(1, 3, 0, treeSeed) * Math.Tau;
+            int layerCount = species.Morphology switch
+            {
+                FloraMorphology.BroadCanopy => 1,
+                FloraMorphology.Succulent => 4,
+                _ => species.BranchLayers
+            };
+            for (int layer = 0; layer < layerCount; layer++)
+            {
+                double y = species.Morphology switch
+                {
+                    FloraMorphology.Shrub => .22 + layer * .15,
+                    FloraMorphology.BroadCanopy => .64,
+                    FloraMorphology.Fungus => .60,
+                    FloraMorphology.Succulent => .24 + layer * .16,
+                    _ => .34 + layer * .20
+                };
+                double radius = crown * (species.Morphology switch
+                {
+                    FloraMorphology.Shrub => 1.0 - layer * .12,
+                    FloraMorphology.BroadCanopy => 1.42,
+                    FloraMorphology.Fungus => 1.20,
+                    FloraMorphology.Succulent => 1.08 - layer * .10,
+                    _ => 1.0 - layer * .17
+                });
+                var center = basePoint + up * (height * y);
+                var tip = center + up * height * (species.Morphology switch
+                {
+                    FloraMorphology.BroadCanopy => .18,
+                    FloraMorphology.Fungus => .16,
+                    FloraMorphology.Succulent => .18,
+                    _ => .32
+                });
+                int faces = species.Morphology is FloraMorphology.BroadCanopy or FloraMorphology.Succulent ? 6 : 4;
+                for (int face = 0; face < faces; face++)
+                {
+                    double angle = rotation + face * Math.Tau / faces;
+                    var radial = axis * Math.Cos(angle) + side * Math.Sin(angle);
+                    var tangent = axis * -Math.Sin(angle) + side * Math.Cos(angle);
+                    var left = center + radial * radius - tangent * radius * .58;
+                    var right = center + radial * radius + tangent * radius * .58;
+                    var shade = (float)(.78 + .19 * Noise.Hash(layer, face, 0, treeSeed));
+                    PropTriangle(left, right, tip, point, foliage * shade);
                 }
             }
         }
@@ -760,25 +986,32 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                 5 => new Vector3(.20f, .56f, .66f),
                 _ => planet.GroundColor(center.Unit, center.Length - planet.Radius + depth, depth)
             };
+            if (planet.MonochromeTerrainEnabled) color = new(.52f);
             var packed = new Vector4(color, material);
             bool liquid = material == 1 || material >= 3;
             var shadingNormal = normal;
             if (material == 0 && !cut)
             {
                 ulong normalSeed = planet.Seed ^ 0x31c6a9d24b785ef0UL;
+                double sampleSpacing = 2 * planet.Radius * patch.Width / Grid;
+                double detailWeight = 1 - SmoothStep(8, 48, sampleSpacing);
                 var facetField = new Double3(
                     Noise.Value(center / 11, normalSeed),
                     Noise.Value(center / 11, normalSeed + 1),
                     Noise.Value(center / 11, normalSeed + 2));
                 var tangent = facetField - normal * Double3.Dot(facetField, normal);
-                shadingNormal = (normal + tangent * .18).Unit;
+                shadingNormal = (normal + tangent * (.18 * detailWeight)).Unit;
             }
             var n = shadingNormal.Float;
             ulong shadeSeed = planet.Seed ^ 0x5a17c43e9bd26871UL;
+            double spacing = 2 * planet.Radius * patch.Width / Grid;
+            double fineWeight = 1 - SmoothStep(2, 14, spacing);
+            double midWeight = 1 - SmoothStep(14, 88, spacing);
+            double broadWeight = 1 - SmoothStep(450, 2_800, spacing);
             double shadeNoise =
-                .50 * Noise.Value(center / 3.5, shadeSeed) +
-                .32 * Noise.Value(center / 22, shadeSeed + 1) +
-                .18 * Noise.Value(center / 900, shadeSeed + 2);
+                .50 * fineWeight * Noise.Value(center / 3.5, shadeSeed) +
+                .32 * midWeight * Noise.Value(center / 22, shadeSeed + 1) +
+                .18 * broadWeight * Noise.Value(center / 900, shadeSeed + 2);
             float facetTint = liquid ? 1f : (float)(1 + .085 * shadeNoise);
             AddVertex(a);
             AddVertex(b);
@@ -797,7 +1030,17 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
                         cutNormals.Add(sample.P, shadingNormal);
                     }
                 }
-                vertices.Add(new((sample.P - origin).Float, shadingNormal, packed,
+                var vertexColor = color;
+                if (material == 0 && !planet.MonochromeTerrainEnabled && sample.Depth == 0)
+                {
+                    if (!groundColors.TryGetValue(sample.P, out vertexColor))
+                    {
+                        vertexColor = planet.GroundColor(sample.P.Unit,
+                            sample.P.Length - planet.Radius + sample.Depth, sample.Depth);
+                        groundColors.Add(sample.P, vertexColor);
+                    }
+                }
+                vertices.Add(new((sample.P - origin).Float, shadingNormal, new(vertexColor, material),
                     liquid ? (float)sample.Depth : 0, facetTint, liquid ? ShoreDistance(sample) : 100));
             }
         }
@@ -897,6 +1140,12 @@ internal sealed record PlanetMesh(Double3 Origin, Vertex[] Vertices)
     {
         if (sample.Field <= 0) inside[n++] = sample;
         else outside[m++] = sample;
+    }
+
+    private static double SmoothStep(double edge0, double edge1, double value)
+    {
+        double t = Math.Clamp((value - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
     }
 }
 

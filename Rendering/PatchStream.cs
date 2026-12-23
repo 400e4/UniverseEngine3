@@ -1,4 +1,4 @@
-﻿using Universe.Generation;
+using Universe.Generation;
 using Universe.Simulation;
 
 namespace Universe.Rendering;

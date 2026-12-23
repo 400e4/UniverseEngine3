@@ -3,7 +3,7 @@
 //ATMOSPHERE
 layout(location=0) in vec3 relative;
 layout(location=1) in vec3 facet;
-layout(location=2) flat in vec4 material;
+layout(location=2) in vec4 material;
 layout(location=3) in float liquidDepth;
 layout(location=4) flat in float facetTint;
 layout(location=5) in float shoreDistance;
@@ -29,7 +29,12 @@ void main() {
     vec3 point = eye + relative*frame.planetary.x;
     vec3 radial = normalize(point);
     vec3 sun = frame.sun.xyz;
-    vec3 n = normalize(facet);
+    // Fade triangle-to-triangle lighting when a terrain facet occupies only a few
+    // screen pixels. Keep the authored low-poly normals at close range, where their
+    // silhouettes and shading remain resolvable.
+    float geometricDetail = material.a < .5
+        ? 1.0-smoothstep(.5,8.0,length(fwidth(relative*frame.planetary.x))) : 1.0;
+    vec3 n = normalize(mix(radial,normalize(facet),geometricDetail));
     vec3 view = normalize(-relative);
     float distance = length(relative);
     float waterDetail = 1.0-smoothstep(.35,1.6,length(fwidth(relative*.51)));
@@ -58,7 +63,7 @@ void main() {
             liquidKind == 3.0 ? vec3(.07,.36,.60) : vec3(.08,.36,.60);
         albedo = pow(mix(shallowColor,deepColor,deepWater),vec3(2.2));
     }
-    albedo *= facetTint;
+    albedo *= mix(1.0,facetTint,geometricDetail);
     vec3 color = albedo*(direct+diffuse+lamp);
     if (frame.celestial.x > 0.0)
         color += albedo * vec3(.010,.016,.029) * (1.0-smoothstep(-.10,.22,dot(radial,sun)));

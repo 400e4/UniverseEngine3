@@ -61,6 +61,47 @@ internal static partial class Verify
             return new Double3(r * Math.Cos(angle), y, r * Math.Sin(angle));
         }).ToArray();
         Require(sites.All(site => normal.Height(site) == repeated.Height(site)), "geomorphology random access repeatability");
+        var preLandscape = new Planet(earth.Id, earth.Seed, radius, earth.Profile, earth.Gravity,
+            PlanetClass.Terran, inputs, Planet.PreviousGeneratorVersion);
+        var repeatedPreLandscape = new Planet(earth.Id, earth.Seed, radius, earth.Profile, earth.Gravity,
+            PlanetClass.Terran, inputs, Planet.PreviousGeneratorVersion);
+        var landscapeSite = sites.Where((_, index) => index % 7 == 0)
+            .Select(site => (Site: site, Difference: Math.Abs(normal.Height(site) - preLandscape.Height(site))))
+            .MaxBy(sample => sample.Difference);
+        double landscapeChange = landscapeSite.Difference;
+        Require(landscapeChange > 50, "v10 analytic landforms change the shared terrain field");
+        Console.WriteLine(FormattableString.Invariant(
+            $"P2 landform comparison site {Math.Asin(landscapeSite.Site.Y) * 180 / Math.PI:F6},{Math.Atan2(landscapeSite.Site.Z, landscapeSite.Site.X) * 180 / Math.PI:F6}: v9/v10 {preLandscape.Height(landscapeSite.Site):F1}/{normal.Height(landscapeSite.Site):F1} m"));
+        Require(sites.All(site => preLandscape.Height(site) == repeatedPreLandscape.Height(site)),
+            "v9 terrain remains repeatable and excludes v10 landforms");
+        foreach (var type in new[] { PlanetClass.Terran, PlanetClass.Desert, PlanetClass.Airless,
+                     PlanetClass.Ice, PlanetClass.Lava, PlanetClass.Ocean })
+        {
+            var first = Planet.Create(earth.Id, 19, radius, classOverride: type);
+            var second = Planet.Create(earth.Id, 20, radius, classOverride: type);
+            double seedDifference = sites.Where((_, index) => index % 13 == 0)
+                .Max(site => Math.Abs(first.Height(site) - second.Height(site)));
+            Require(seedDifference > 100, $"{type} landscapes vary across deterministic seeds");
+        }
+        var terranReference = Planet.Create(earth.Id, 19, radius, classOverride: PlanetClass.Terran);
+        foreach (var type in new[] { PlanetClass.Desert, PlanetClass.Airless, PlanetClass.Ice,
+                     PlanetClass.Lava, PlanetClass.Ocean })
+        {
+            var classWorld = Planet.Create(earth.Id, 19, radius, classOverride: type);
+            double classDifference = sites.Where((_, index) => index % 11 == 0)
+                .Max(site => Math.Abs(classWorld.Height(site) - terranReference.Height(site)));
+            Require(classDifference > 100, $"{type} morphology differs geometrically from Terran at the same seed");
+        }
+        var classSamples = new[] { PlanetClass.Terran, PlanetClass.Desert, PlanetClass.Airless,
+                PlanetClass.Ice, PlanetClass.Lava, PlanetClass.Ocean }
+            .Select(type => Planet.Create(earth.Id, 19, radius, classOverride: type)).ToArray();
+        var bestClassSite = sites.Where((_, index) => index % 7 == 0).Select(site =>
+        {
+            var heights = classSamples.Select(body => body.Height(site)).ToArray();
+            return (Site: site, Range: heights.Max() - heights.Min());
+        }).MaxBy(sample => sample.Range);
+        Console.WriteLine(FormattableString.Invariant(
+            $"Monochrome class comparison site {Math.Asin(bestClassSite.Site.Y) * 180 / Math.PI:F6},{Math.Atan2(bestClassSite.Site.Z, bestClassSite.Site.X) * 180 / Math.PI:F6}, class height range {bestClassSite.Range:F1} m"));
         var nearPatch = Patch.AtDirection(normal.Landing.Unit, 17);
         var nearMesh = PlanetMesh.Build(normal, new(nearPatch, false, 0), []);
         var nearFacetTints = Enumerable.Range(0, nearMesh.Vertices.Length / 3)
@@ -94,7 +135,7 @@ internal static partial class Verify
         Require(nearFacetAngles.Max() > .04,
             "near-ground terrain triangles use stylized shading normals");
         var legacyRockWorld = new Planet(earth.Id, earth.Seed, radius, earth.Profile, 9.81,
-            PlanetClass.Terran, inputs, Planet.PreviousGeneratorVersion);
+            PlanetClass.Terran, inputs, Planet.PreLandscapeTerrainVersion);
         var parentRockMesh = PlanetMesh.Build(legacyRockWorld, new(nearPatch, false, 0, Props: true), []);
         var repeatedRockMesh = PlanetMesh.Build(legacyRockWorld, new(nearPatch, false, 0, Props: true), []);
         var childRockPoints = Enumerable.Range(0, 4)
@@ -111,11 +152,38 @@ internal static partial class Verify
         var grassPatch = Patch.AtDirection(normal.Landing.Unit, 17);
         var grassMesh = PlanetMesh.Build(normal, new(grassPatch, false, 0, Props: true, Grass: true), []);
         var repeatedGrassMesh = PlanetMesh.Build(normal, new(grassPatch, false, 0, Props: true, Grass: true), []);
+        var flora = Enum.GetValues<FloraMorphology>().Select(kind => FloraCatalog.Get(normal, kind)).ToArray();
+        var repeatedFlora = Enum.GetValues<FloraMorphology>().Select(kind => FloraCatalog.Get(repeated, kind)).ToArray();
+        Require(flora.Select(species => species.Id).Distinct().Count() == flora.Length &&
+            flora.Select(species => species.Id).SequenceEqual(repeatedFlora.Select(species => species.Id)) &&
+            flora.Select(species => species.FoliageColor).Distinct().Count() == flora.Length,
+            "planetary flora species catalogs have stable IDs and distinct family palettes");
+        var selectedFamilies = sites.Where((_, index) => index % 5 == 0).Select((site, index) =>
+            FloraCatalog.Select(normal, PlanetEnvironment.Sample(normal, site),
+                Noise.Hash(index, 19, 4, normal.Seed)).Morphology).Distinct().Count();
+        Require(selectedFamilies >= 3,
+            "seeded environmental flora selection produces multiple morphologies across one planet");
         int greenGrassVertices = grassMesh.Vertices.Count(vertex => vertex.Surface.W == 2 &&
             vertex.Surface.Y > vertex.Surface.X * 1.35f && vertex.Surface.Y > vertex.Surface.Z * 1.3f);
         Require(greenGrassVertices > 100 && grassMesh.Vertices.Length < 100_000 &&
             grassMesh.Vertices.SequenceEqual(repeatedGrassMesh.Vertices),
             "seeded grass generates repeatable meadow geometry within the per-tile vertex budget");
+        var desertSite = sites.Select(site => (Site: site, Environment: PlanetEnvironment.Sample(normal, site)))
+            .Where(sample => sample.Environment.BiologicalSuitability > .1)
+            .MaxBy(sample => sample.Environment.Weight(BiomeId.AridDesert));
+        var desertPatch = Patch.AtDirection(desertSite.Site, 17);
+        var desertFlora = PlanetMesh.Build(normal,
+            new(desertPatch, false, 0, Grass: true), []);
+        var repeatedDesertFlora = PlanetMesh.Build(normal,
+            new(desertPatch, false, 0, Grass: true), []);
+        bool succulentSelected = Enumerable.Range(0, 512).Any(index =>
+            FloraCatalog.Select(normal, desertSite.Environment,
+                Noise.Hash(index, 2026, 17, normal.Seed)).Morphology == FloraMorphology.Succulent);
+        Require(desertSite.Environment.Weight(BiomeId.AridDesert) > .1 &&
+            succulentSelected &&
+            desertFlora.EnvironmentalObjectCount > 0 &&
+            desertFlora.Vertices.SequenceEqual(repeatedDesertFlora.Vertices),
+            "biologically suitable desert terrain generates deterministic succulent and ground flora");
         double[] probeDepths = [0, 5, 20, 45];
         var strata = probeDepths.Select(depth => normal.StratumAt(Double3.XAxis, depth)).ToArray();
         Require(Enumerable.Range(0, strata.Length).All(index =>

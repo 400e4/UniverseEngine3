@@ -312,12 +312,54 @@ internal sealed partial class PlanetBrowser
         }
 
         var inspectionDirection = orbit || landing ? renderer.InspectionDirection : walker.Feet.Unit;
+        bool environmentalColors = body.EnvironmentalColorsEnabled;
+        if (ImGui.Checkbox("Biome surface colors", ref environmentalColors))
+        {
+            body.EnvironmentalColorsEnabled = environmentalColors;
+            renderer.InvalidateEnvironmentalSurface();
+        }
+        bool environmentalObjects = body.EnvironmentalObjectsEnabled;
+        if (ImGui.Checkbox("Environmental objects", ref environmentalObjects))
+        {
+            body.EnvironmentalObjectsEnabled = environmentalObjects;
+            renderer.InvalidateEnvironmentalSurface();
+        }
+        var environment = PlanetEnvironment.Sample(body, inspectionDirection);
+        if (ImGui.CollapsingHeader("Planetary environment", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            if (BeginFacts("EnvironmentFacts"))
+            {
+                Row("Primary biome", environment.PrimaryBiome.ToString());
+                Row("Temperature", $"{environment.TemperatureKelvin:F1} K");
+                Row("Solar exposure proxy", $"{environment.SolarExposure:P0}");
+                Row("Atmospheric pressure", $"{environment.PressurePascals:N0} Pa");
+                Row("O2 / CO2 / CH4", $"{environment.OxygenFraction:P1} / {environment.CarbonDioxideFraction:P1} / {environment.MethaneFraction:P1}");
+                Row("Moisture proxy", $"{environment.Moisture:P0}");
+                Row("Elevation", $"{environment.Elevation:F1} m");
+                Row("Slope proxy", $"{environment.Slope:P0}");
+                Row("Surface roughness", $"{environment.SurfaceRoughness:P0}");
+                Row("Ice coverage potential", $"{environment.IceCoveragePotential:P0}");
+                Row("Soil fertility proxy", $"{environment.SoilFertility:P0}");
+                Row("Material rock / soil / ice", $"{environment.SurfaceMaterialWeights.X:P0} / {environment.SurfaceMaterialWeights.Y:P0} / {environment.SurfaceMaterialWeights.Z:P0}");
+                Row("Biological suitability", $"{environment.BiologicalSuitability:P0}");
+                Row("Vegetation suitability", $"{environment.VegetationSuitability:P0}");
+                Row("Rock suitability", $"{environment.RockSuitability:P0}");
+                Row("Geological activity", $"{(body.Geology?.Activity ?? 0):P0}");
+                Row("Plain / forest", $"{environment.Weight(BiomeId.TemperatePlain):P0} / {environment.Weight(BiomeId.Forest):P0}");
+                Row("Grassland / desert", $"{environment.Weight(BiomeId.DryGrasslands):P0} / {environment.Weight(BiomeId.AridDesert):P0}");
+                Row("Rocky highland / alpine", $"{environment.Weight(BiomeId.RockyHighlands):P0} / {environment.Weight(BiomeId.AlpineTerrain):P0}");
+                Row("Frozen plain / polar ice", $"{environment.Weight(BiomeId.FrozenPlains):P0} / {environment.Weight(BiomeId.PolarIce):P0}");
+                Row("Volcanic / alien biology", $"{environment.Weight(BiomeId.Volcanic):P0} / {environment.Weight(BiomeId.AlienBiological):P0}");
+                ImGui.EndTable();
+            }
+        }
         if (body.Geology is { } geology && body.InspectGeomorphology(inspectionDirection) is { } site &&
             ImGui.CollapsingHeader("Geomorphology"))
         {
             if (BeginFacts("GeologyFacts"))
             {
                 Row("Terrain version", body.TerrainVersion.ToString(CultureInfo.InvariantCulture));
+                Row("Geological province", site.ProvinceFamily.ToString());
                 Row("Crust regime", geology.Regime.ToString());
                 Row("Age input", $"{geology.Inputs.AgeGyr:F2} Gyr");
                 Row("Volatile inventory", $"{geology.Inputs.VolatileFraction:P2}");
@@ -338,6 +380,29 @@ internal sealed partial class PlanetBrowser
                 ImGui.EndTable();
             }
         }
+        if (body.Profile.Solid && ImGui.CollapsingHeader("Planetary asset catalog"))
+        {
+            if (BeginFacts("AssetCatalogFacts"))
+            {
+                var province = body.InspectGeomorphology(inspectionDirection)?.ProvinceFamily ??
+                    GeologicalProvinceFamily.Craton;
+                var rockFamily = province switch
+                {
+                    GeologicalProvinceFamily.Volcanic => "Basalt columns",
+                    GeologicalProvinceFamily.Sedimentary or GeologicalProvinceFamily.Aeolian => "Layered sediment",
+                    GeologicalProvinceFamily.Cryogenic => "Crystal cluster",
+                    _ => "Fractured boulder"
+                };
+                Row("Geological asset family", rockFamily);
+                Row("Flora suitability", $"{environment.VegetationSuitability:P0}");
+                foreach (var morphology in Enum.GetValues<FloraMorphology>())
+                {
+                    var species = FloraCatalog.Get(body, morphology);
+                    Row(morphology.ToString(), $"ID {species.Id:X16} · {species.HeightScale:F2}× height · {species.CrownScale:F2}× crown");
+                }
+                ImGui.EndTable();
+            }
+        }
 
         ImGui.Spacing();
         ImGui.TextColored(Accent,"Live scene");
@@ -349,6 +414,7 @@ internal sealed partial class PlanetBrowser
             Row("Worker batch",$"{renderer.MeshBuildMilliseconds:F1} ms");
             Row("GPU vertex buffers",$"{renderer.VertexBufferBytes / 1048576.0:F1} MiB");
             Row("Triangles drawn",$"{renderer.TriangleCount:N0}");
+            Row("Environmental instances",$"{renderer.EnvironmentalObjectCount:N0}");
             Row("Terrain edits",$"{terrain.Revision:N0}");
             Row("Streaming",renderer.Ready ? "Ready" : "Loading");
             if (!orbit && !landing)
