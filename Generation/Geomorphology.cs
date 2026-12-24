@@ -64,7 +64,7 @@ internal sealed class Geomorphology
             double radius = Math.Min(planet.Radius * .035,
                 Math.Max(planet.Radius * .001, (18_000 + 24_000 * Roll(i, 702)) * scale));
             double height = Math.Min(planet.Radius * .01,
-                (1_400 + 3_600 * Roll(i, 703)) * scale * support * geology.Activity);
+                (2_200 + 5_500 * Roll(i, 703)) * scale * support * geology.Activity);
             return new Landform(SeedDirection(i, 700, 13), radius, height,
                 height * (.08 + .20 * Roll(i, 704)));
         }).ToArray() : [];

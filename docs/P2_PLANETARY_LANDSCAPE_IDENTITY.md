@@ -149,17 +149,17 @@ kilometres wide for roughly one kilometre of relief, and the regional 65-by-65
 geomorphology samples could erase narrower cone profiles. Cone dimensions are now
 bounded to landscape scales, their flanks use a tapered profile with a caldera rim,
 and their height contribution is evaluated analytically by the shared terrain query.
-The seed 19 Lava fixture produces a 40.0 km radius, 4.2 km nominal height cone
-(3.3 km sampled relief with its caldera depression). A verifier checks deterministic
+The seed 19 Lava fixture produces a 40.0 km radius, 6.5 km nominal height cone
+(5.1 km sampled relief with its caldera depression). A verifier checks deterministic
 peak relief and confirms that the cone changes authoritative surface height beyond
 the regional node spacing. A compact per-node candidate mask avoids evaluating all
 cones for ordinary height queries.
 
-The targeted 120-frame GTX 1050 capture held 60 FPS, with 1,083 active patches, 259
-drawn patches, 217,763 triangles, and 144.4 MiB of raw vertex buffers. This frame
+The targeted 120-frame GTX 1050 capture held 60 FPS, with 1,014 active patches, 248
+drawn patches, 207,291 triangles, and 130.0 MiB of raw vertex buffers. This frame
 still does not show a sufficiently clear cone silhouette, so it is diagnostic
 evidence only and does not meet the monochromatic landscape acceptance criterion.
-The full verifier measured 889 ns per v10 height query, down from 967 ns before
+The full verifier measured 870 ns per v10 height query, down from 967 ns before
 candidate masking but above an earlier 831 ns run. This is not a controlled baseline
 comparison and does not establish a performance claim.
 

@@ -39,6 +39,7 @@ internal static partial class Verify
         Require(conePeak > cone.HeightMetres * .70 && conePeak == volcanic.VolcanicReliefAt(cone.Center) &&
             volcanic.VolcanicReliefAt(coneOutside) == 0 && coneSurfaceRise > cone.HeightMetres * .35,
             "volcanic cone relief is deterministic, visible in authoritative height, and sampled beyond regional node spacing");
+        Console.WriteLine($"Verified volcanic cone at {cone.RadiusMetres:N0} m radius, {cone.HeightMetres:N0} m nominal / {conePeak:N0} m sampled relief");
 
         Require(young.Geology!.Value.Activity > old.Geology!.Value.Activity &&
             tidal.Geology!.Value.Activity > normal.Geology!.Value.Activity, "cooling and tidal activity response");
