@@ -37,6 +37,7 @@ try
         Console.WriteLine("--flora-preview renders a Forest site without the landing vegetation clearing");
         Console.WriteLine("--no-session (skip world save and restore for this run)");
         Console.WriteLine("--rock-preview (start near a generated outcrop without loading or saving a session)");
+        Console.WriteLine("--volcano-preview (frame the largest deterministic volcanic cone for landscape inspection)");
         Console.WriteLine("--monochrome-terrain (neutral terrain; disables surface assets, colors, atmosphere, and clouds)");
         SystemCommands.PrintHelp();
         return 0;
@@ -89,13 +90,13 @@ try
         using var device = VeldridStartup.CreateGraphicsDevice(window,
             new GraphicsDeviceOptions(options.Validation, PixelFormat.R32_Float, !options.NoVsync, ResourceBindingModel.Improved, true, false),
             GraphicsBackend.Vulkan);
-        Console.WriteLine($"{device.BackendType} · {device.DeviceName} · {body.Class} · seed {body.Seed} · radius {body.Radius:N0} m");
-        Console.WriteLine($"Atmosphere: {profile.Air.ReferencePressure:G5} Pa · Sun elevation {options.SunElevation:G4}° at landing");
+        Console.WriteLine($"{device.BackendType} ?? {device.DeviceName} ?? {body.Class} ?? seed {body.Seed} ?? radius {body.Radius:N0} m");
+        Console.WriteLine($"Atmosphere: {profile.Air.ReferencePressure:G5} Pa ?? Sun elevation {options.SunElevation:G4}?? at landing");
         if (body.Profile.Solid)
         {
             var environment = PlanetEnvironment.Sample(body, body.Landing.Unit);
             var direction = body.Landing.Unit;
-            Console.WriteLine($"Landing environment: {environment.PrimaryBiome} · suitability {environment.BiologicalSuitability:F2} · moisture {environment.Moisture:F2} · direction ({direction.X:F3},{direction.Y:F3},{direction.Z:F3})");
+            Console.WriteLine($"Landing environment: {environment.PrimaryBiome} ?? suitability {environment.BiologicalSuitability:F2} ?? moisture {environment.Moisture:F2} ?? direction ({direction.X:F3},{direction.Y:F3},{direction.Z:F3})");
         }
         using var gui = new ImGuiRenderer(device,device.MainSwapchain.Framebuffer.OutputDescription,window.Width,window.Height);
         PlanetBrowser.Style(gui);
@@ -132,7 +133,7 @@ try
             var environment = PlanetEnvironment.Sample(body, direction);
             var landingMorphology = body.InspectGeomorphology(direction);
             Console.WriteLine(FormattableString.Invariant(
-                $"Selected {landingBiome} landing · primary {environment.PrimaryBiome} · weight {environment.Weight(landingBiome):F2} · moisture {environment.Moisture:F2} · local slope {body.SurfaceSlopeAt(direction):F3} (regional {landingMorphology?.Slope ?? environment.Slope:F3}) · elevation {body.Height(direction):F1} m"));
+                $"Selected {landingBiome} landing ?? primary {environment.PrimaryBiome} ?? weight {environment.Weight(landingBiome):F2} ?? moisture {environment.Moisture:F2} ?? local slope {body.SurfaceSlopeAt(direction):F3} (regional {landingMorphology?.Slope ?? environment.Slope:F3}) ?? elevation {body.Height(direction):F1} m"));
         }
         if (options.RockPreview)
         {
@@ -161,6 +162,25 @@ try
             double elevation = Math.Atan2(Double3.Dot(toward, target), tangent.Length);
             walker.Aim(0, elevation - walker.Pitch);
             Console.WriteLine(FormattableString.Invariant($"Rock preview: outcrop {strongest:F2} m, camera distance {(targetPoint-walker.Eye).Length:F2} m, view elevation {elevation * 180 / Math.PI:F1} deg"));
+        }
+        if (options.VolcanoPreview)
+        {
+            if (!profile.Solid || body.TerrainVersion < Planet.LandscapeTerrainVersion)
+                throw new ArgumentException($"--volcano-preview requires solid landscape terrain version {Planet.LandscapeTerrainVersion} or later.");
+            var cone = body.LargestVolcano ?? throw new InvalidOperationException("This seed generated no volcanic cones.");
+            var target = cone.Center.Unit;
+            var targetPoint = body.Surface(target);
+            var heading = (body.Heading - target * Double3.Dot(body.Heading, target)).Unit;
+            double altitude = Math.Max(cone.RadiusMetres * .035, cone.HeightMetres * 3);
+            double distance = cone.RadiusMetres * .25;
+            var previewEye = targetPoint + target * altitude + heading * distance;
+            var toward = targetPoint - previewEye;
+            var tangent = toward - target * Double3.Dot(toward, target);
+            walker = new Walker(terrain, previewEye, tangent.Unit);
+            double elevation = Math.Atan2(Double3.Dot(toward, target), tangent.Length);
+            walker.Aim(0, elevation - walker.Pitch);
+            Console.WriteLine(FormattableString.Invariant(
+                $"Volcano preview: cone radius {cone.RadiusMetres:N0} m, height {cone.HeightMetres:N0} m, camera distance {(targetPoint-walker.Eye).Length:N0} m"));
         }
         if (options.ViewElevation is double viewElevation) walker.Aim(0,viewElevation*Math.PI/180-walker.Pitch);
         if (options.MineDemo)
@@ -433,7 +453,7 @@ try
                 approach?.Camera ?? (orbit ? orbitalCamera : surfaceCamera);
             if (!systemPreview && (flight is null || renderer.SystemView?.TerrainWeight > 0)) renderer.Update(desiredCamera);
             bool loadingSurface = flight is null && !systemPreview && approach is null && !orbit &&
-                !worldSession.UpdateSurfaceCoverage(renderer.CoversSurface(walker.Eye));
+                !options.VolcanoPreview && !worldSession.UpdateSurfaceCoverage(renderer.CoversSurface(walker.Eye));
             var camera = loadingSurface ? orbitalCamera : desiredCamera;
             if (flight is null && showBrowser)
                 camera = camera with { HorizontalOffset = -Math.Clamp((PlanetBrowser.Width(window.Width)+12) / window.Width,0,.55f) };
@@ -446,15 +466,15 @@ try
                 string fps = presentedFrames > 0 && elapsed > 0 ? $"{presentedFrames / elapsed:F0} FPS" : "-- FPS";
                 lastFpsSample = now;
                 presentedFrames = 0;
-                window.Title = $"Planetfall  |  {fps}  |  {body.Class}  ·  {body.Radius:N0} m  ·  seed {body.Seed}  |  " +
-                    (flight is not null ? flight.Landed ? "Landed  ·  Press F to exit" :
+                window.Title = $"Planetfall  |  {fps}  |  {body.Class}  ??  {body.Radius:N0} m  ??  seed {body.Seed}  |  " +
+                    (flight is not null ? flight.Landed ? "Landed  ??  Press F to exit" :
                         flight.GroundContact ? "Surface contact" : "System flight" :
                         systemPreview ? "System orbit preview" : approach is not null
-                        ? $"{(approach.HoldingForTerrain ? "Holding for terrain" : approach.IsHeld ? "Descending" : "Descent stopped")}  ·  {approach.RemainingAltitude:N0} m  ·  LOD {renderer.DeepestLevel}" +
+                        ? $"{(approach.HoldingForTerrain ? "Holding for terrain" : approach.IsHeld ? "Descending" : "Descent stopped")}  ??  {approach.RemainingAltitude:N0} m  ??  LOD {renderer.DeepestLevel}" +
                             (showBrowser ? "" : "   Hold Space to descend   Tab abort")
                         : orbit ? flightScene is not null ? "F resume free flight" :
                             "RMB drag / arrows rotate" + (profile.Solid ? "   Hold Space to land" : "") :
-                        loadingSurface ? "Loading landing terrain…" : walker.Swimming
+                        loadingSurface ? "Loading landing terrain???" : walker.Swimming
                         ? "WASD swim   Hold Space to surface   LMB mine   Tab orbit   R respawn"
                         : "WASD move   Shift sprint   Space jump   LMB mine   Tab orbit   R respawn") +
                     (nearParkedShip ? "   F board ship" : "") +
@@ -675,7 +695,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
     FlightTargetId? Destination = null, FlightTargetId? AimAt = null, int? TerrainVersion = null,
     Double3? ComparisonDirection = null, string? GeomorphologyMaps = null,
     string? TerrainSlice = null, bool NoSession = false, bool RockPreview = false,
-    BiomeId? LandingBiome = null, bool MonochromeTerrain = false, bool FloraPreview = false)
+    BiomeId? LandingBiome = null, bool MonochromeTerrain = false, bool FloraPreview = false,
+    bool VolcanoPreview = false)
 {
     public static Options Parse(string[] args)
     {
@@ -779,6 +800,7 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
                 case "--no-session": options = options with { NoSession = true }; break;
                 case "--monochrome-terrain": options = options with { MonochromeTerrain = true }; break;
                 case "--rock-preview": options = options with { RockPreview = true, NoSession = true }; break;
+                case "--volcano-preview": options = options with { VolcanoPreview = true, NoSession = true }; break;
                 case "--validation": options = options with { Validation = true }; break;
                 case "--help": case "-h": options = options with { Help = true }; break;
                 default: throw new ArgumentException($"Unknown option '{flag}'. Use --help.");
@@ -793,6 +815,8 @@ internal sealed record Options(ulong Seed, double? Radius, double? Gravity, Plan
             throw new ArgumentException("--rock-preview requires a standalone surface view.");
         if (options.FloraPreview && (options.Orbit || options.Coordinates.HasValue || options.MineDemo))
             throw new ArgumentException("--flora-preview requires a standalone surface view.");
+        if (options.VolcanoPreview && (options.Orbit || options.Coordinates.HasValue || options.MineDemo))
+            throw new ArgumentException("--volcano-preview requires a standalone surface view.");
         bool flightRequested = options.Flight || options.Destination.HasValue || options.AimAt.HasValue;
         if (options.Coordinates is null && (explicitGalaxy || options.BodyId.HasValue || options.SystemPreview || flightRequested))
             throw new ArgumentException("Galaxy seeds, body IDs, previews and flight require --system X,Y,Z.");

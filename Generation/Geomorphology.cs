@@ -2,6 +2,7 @@ namespace Universe.Generation;
 
 internal sealed class Geomorphology
 {
+    internal readonly record struct LandformPreview(Double3 Center, double RadiusMetres, double HeightMetres);
     internal const int Divisions = 64;
     private const int Side = Divisions + 1;
     private const int FaceSize = Side * Side;
@@ -16,6 +17,16 @@ internal sealed class Geomorphology
     private readonly record struct Landform(Double3 Center, double RadiusMetres, double HeightMetres, double CalderaMetres);
     private readonly Landform[] _cones;
     private readonly Landform[] _mesas;
+
+    internal LandformPreview? LargestVolcano
+    {
+        get
+        {
+            if (_cones.Length == 0) return null;
+            var cone = _cones.MaxBy(item => item.HeightMetres);
+            return new(cone.Center, cone.RadiusMetres, cone.HeightMetres);
+        }
+    }
 
     private struct Node
     {
@@ -49,9 +60,9 @@ internal sealed class Geomorphology
         _cones = planet.TerrainVersion >= Planet.LandscapeTerrainVersion
             ? Enumerable.Range(0, 13).Where(i => Roll(i, 701) < coneChance).Select(i =>
         {
-            double radius = Math.Min(planet.Radius * .12,
-                Math.Max(planet.Radius * .04, (180_000 + 220_000 * Roll(i, 702)) * scale));
-            double height = (220 + 1_100 * Roll(i, 703)) * scale * support * geology.Activity;
+            double radius = Math.Min(planet.Radius * .055,
+                Math.Max(planet.Radius * .0015, (24_000 + 42_000 * Roll(i, 702)) * scale));
+            double height = (850 + 2_000 * Roll(i, 703)) * scale * support * geology.Activity;
             return new Landform(SeedDirection(i, 700, 13), radius, height,
                 height * (.08 + .20 * Roll(i, 704)));
         }).ToArray() : [];
@@ -205,16 +216,6 @@ internal sealed class Geomorphology
         double sediment = plain * (.08 * wind + .09 * mature + .10 * sedimentEpoch);
         double delta = (uplift + ridge + volcano + crater + glacial + dunes + sediment) * _scale -
             erosion * _scale - fluvial * .72 - glacialValley;
-        // Deterministic analytic landforms add silhouettes that remain recognizable without
-        // material color. They are sampled into the shared sphere field, never patch-local.
-        foreach (var cone in _cones)
-        {
-            double distance = Math.Sqrt((up - cone.Center).LengthSquared) * _planet.Radius / cone.RadiusMetres;
-            if (distance >= 1) continue;
-            double flank = 1 - Ramp(.02, 1, distance);
-            double caldera = 1 - Ramp(.02, .24, distance);
-            delta += cone.HeightMetres * flank - cone.CalderaMetres * caldera;
-        }
         double mesaWeight = 0, mesaTarget = delta;
         foreach (var mesa in _mesas)
         {
@@ -266,9 +267,32 @@ internal sealed class Geomorphology
         double meso = Mix(Mix(_nodes[a].Meso, _nodes[b].Meso, x), Mix(_nodes[c].Meso, _nodes[d].Meso, x), y);
         double micro = Mix(Mix(_nodes[a].Micro, _nodes[b].Micro, x), Mix(_nodes[c].Micro, _nodes[d].Micro, x), y);
         double fluvial = Mix(Mix(_nodes[a].Fluvial, _nodes[b].Fluvial, x), Mix(_nodes[c].Fluvial, _nodes[d].Fluvial, x), y);
-        return (delta + LocalRelief(up, sand, scarp, meso, micro, fluvial),
+        return (delta + VolcanicRelief(up) + LocalRelief(up, sand, scarp, meso, micro, fluvial),
             Mix(Mix(_nodes[a].Roughness, _nodes[b].Roughness, x), Mix(_nodes[c].Roughness, _nodes[d].Roughness, x), y));
     }
+
+    private double VolcanicRelief(Double3 up)
+    {
+        // Landscape-scale cones can be narrower than a province node, so evaluate
+        // them at the query direction rather than letting interpolation erase them.
+        double height = 0;
+        foreach (var cone in _cones)
+        {
+            double angularRadius = cone.RadiusMetres / _planet.Radius;
+            double distanceSquared = (up - cone.Center).LengthSquared;
+            if (distanceSquared >= angularRadius * angularRadius) continue;
+            double distance = Math.Sqrt(distanceSquared) / angularRadius;
+            double flank = distance < .88 ? 1 - distance : .12 * (1 - Ramp(.88, 1, distance));
+            double caldera = 1 - Ramp(.02, .24, distance);
+            double rimDistance = Math.Abs(distance - .27) / .075;
+            double calderaRim = Math.Exp(-rimDistance * rimDistance);
+            height += cone.HeightMetres * flank - cone.CalderaMetres * caldera +
+                cone.CalderaMetres * .34 * calderaRim;
+        }
+        return height;
+    }
+
+    internal double VolcanicReliefAt(Double3 direction) => VolcanicRelief(direction.Unit);
 
     private double LocalRelief(Double3 up, double sand, double scarp, double meso, double micro, double fluvial)
     {

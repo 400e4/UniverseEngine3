@@ -30,6 +30,15 @@ internal static partial class Verify
         var denseArid = World(inputs with { Temperature = 445, VolatileFraction = .002 },
             atmosphere: earth.Profile.Air with { ReferencePressure = 1_600_000, ReferenceTemperature = 445 });
         var ocean = Planet.Create(new(0, 0), 73, radius);
+        var volcanic = Planet.Create(new(0, 0), 19, radius, classOverride: PlanetClass.Lava);
+        var cone = volcanic.LargestVolcano ?? throw new InvalidOperationException("seed 19 lava cone fixture is empty");
+        var coneTangent = Double3.Cross(cone.Center, Math.Abs(cone.Center.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+        var coneOutside = (cone.Center + coneTangent * (cone.RadiusMetres * 1.1 / radius)).Unit;
+        double conePeak = volcanic.VolcanicReliefAt(cone.Center);
+        double coneSurfaceRise = volcanic.Height(cone.Center) - volcanic.Height(coneOutside);
+        Require(conePeak > cone.HeightMetres * .70 && conePeak == volcanic.VolcanicReliefAt(cone.Center) &&
+            volcanic.VolcanicReliefAt(coneOutside) == 0 && coneSurfaceRise > cone.HeightMetres * .35,
+            "volcanic cone relief is deterministic, visible in authoritative height, and sampled beyond regional node spacing");
 
         Require(young.Geology!.Value.Activity > old.Geology!.Value.Activity &&
             tidal.Geology!.Value.Activity > normal.Geology!.Value.Activity, "cooling and tidal activity response");
@@ -249,7 +258,7 @@ internal static partial class Verify
             var heights = terrain.Select(site => site.Elevation).Order().ToArray();
             var slopes = terrain.Select(site => Math.Atan(site.Slope) * 180 / Math.PI).Order().ToArray();
             Console.WriteLine(
-                $"{name,-12} elevation p5/p95 {heights[153]:F0}/{heights[2918]:F0} m, slope p95 {slopes[2918]:F1}°, " +
+                $"{name,-12} elevation p5/p95 {heights[153]:F0}/{heights[2918]:F0} m, slope p95 {slopes[2918]:F1}??, " +
                 $"ridge/volcano/impact/ice {terrain.Count(s => s.Ridges > 100)}/{terrain.Count(s => s.Volcanism > 100)}/" +
                 $"{terrain.Count(s => Math.Abs(s.Impact) > 100)}/{terrain.Count(s => s.Glaciation > .3)}");
         }

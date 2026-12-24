@@ -141,6 +141,26 @@ landscape composition.
 
 ![Seed 19 layered geological asset preview](evidence/p2/seed19-layered-rock-oblique-preview.png)
 
+### Volcanic cone sampling diagnostic
+
+`--volcano-preview` frames the largest deterministic cone for a fixed seed. This
+exposed two issues in the first profile: Earth-radius cones were hundreds of
+kilometres wide for roughly one kilometre of relief, and the regional 65-by-65
+geomorphology samples could erase narrower cone profiles. Cone dimensions are now
+bounded to landscape scales, their flanks use a tapered profile with a caldera rim,
+and their height contribution is evaluated analytically by the shared terrain query.
+The seed 19 Lava fixture produces a 62.5 km radius, 2.4 km high cone. A verifier
+checks deterministic peak relief and confirms that the cone changes authoritative
+surface height beyond the regional node spacing.
+
+The targeted 120-frame GTX 1050 capture held 60 FPS, with 990 active patches, 253
+drawn patches, 212,514 triangles, and 113.3 MiB of raw vertex buffers. This frame
+still does not show a sufficiently clear cone silhouette, so it is diagnostic
+evidence only and does not meet the monochromatic landscape acceptance criterion.
+The full verifier measured 967 ns per v10 height query in this run; that is higher
+than earlier measurements and needs a controlled baseline comparison before making
+a performance claim.
+
 ### Close flora and mixed asset preview
 
 The `--flora-preview` diagnostic selects a deterministic Forest biome and moves the

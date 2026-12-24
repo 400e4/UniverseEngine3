@@ -210,6 +210,8 @@ public sealed class Planet
     }
 
     public GeomorphologySample? InspectGeomorphology(Double3 direction) => _geomorphology?.Inspect(direction.Unit);
+    internal Geomorphology.LandformPreview? LargestVolcano => _geomorphology?.LargestVolcano;
+    internal double VolcanicReliefAt(Double3 direction) => _geomorphology?.VolcanicReliefAt(direction) ?? 0;
     internal EnvironmentalTerrain? EnvironmentalTerrainAt(Double3 direction) => _geomorphology?.EnvironmentAt(direction.Unit);
 
     public Double3 FindLandingDirection(BiomeId biome)
