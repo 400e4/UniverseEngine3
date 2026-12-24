@@ -171,16 +171,15 @@ try
             var target = cone.Center.Unit;
             var targetPoint = body.Surface(target);
             var heading = (body.Heading - target * Double3.Dot(body.Heading, target)).Unit;
-            double altitude = Math.Max(cone.RadiusMetres * .035, cone.HeightMetres * 3);
-            double distance = cone.RadiusMetres * .25;
+            double altitude = Math.Max(120, cone.HeightMetres * .10);
+            double distance = cone.RadiusMetres * .95;
             var previewEye = targetPoint + target * altitude + heading * distance;
             var toward = targetPoint - previewEye;
             var tangent = toward - target * Double3.Dot(toward, target);
             walker = new Walker(terrain, previewEye, tangent.Unit);
             double elevation = Math.Atan2(Double3.Dot(toward, target), tangent.Length);
             walker.Aim(0, elevation - walker.Pitch);
-            Console.WriteLine(FormattableString.Invariant(
-                $"Volcano preview: cone radius {cone.RadiusMetres:N0} m, height {cone.HeightMetres:N0} m, camera distance {(targetPoint-walker.Eye).Length:N0} m"));
+            Console.WriteLine(FormattableString.Invariant($"Volcano preview: cone radius {cone.RadiusMetres:N0} m, height {cone.HeightMetres:N0} m, sampled relief {body.VolcanicReliefAt(target):N0} m, camera distance {(targetPoint-walker.Eye).Length:N0} m, aim alignment {Double3.Dot(walker.Look, (targetPoint-walker.Eye).Unit):F3}"));
         }
         if (options.ViewElevation is double viewElevation) walker.Aim(0,viewElevation*Math.PI/180-walker.Pitch);
         if (options.MineDemo)

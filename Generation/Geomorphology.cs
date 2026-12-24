@@ -34,6 +34,7 @@ internal sealed class Geomorphology
         public float Base, Delta, Uplift, Ridges, Strength, Volcano, Impact, Ice, Wind, Erosion, Sediment;
         public float Temperature, Roughness, Sand, Scarp;
         public float Meso, Micro, Fluvial;
+        public ushort ConeMask;
         public SurfaceLiquid Liquid;
         public int Province;
         public GeologicalProvinceFamily ProvinceFamily;
@@ -60,9 +61,10 @@ internal sealed class Geomorphology
         _cones = planet.TerrainVersion >= Planet.LandscapeTerrainVersion
             ? Enumerable.Range(0, 13).Where(i => Roll(i, 701) < coneChance).Select(i =>
         {
-            double radius = Math.Min(planet.Radius * .055,
-                Math.Max(planet.Radius * .0015, (24_000 + 42_000 * Roll(i, 702)) * scale));
-            double height = (850 + 2_000 * Roll(i, 703)) * scale * support * geology.Activity;
+            double radius = Math.Min(planet.Radius * .035,
+                Math.Max(planet.Radius * .001, (18_000 + 24_000 * Roll(i, 702)) * scale));
+            double height = Math.Min(planet.Radius * .01,
+                (1_400 + 3_600 * Roll(i, 703)) * scale * support * geology.Activity);
             return new Landform(SeedDirection(i, 700, 13), radius, height,
                 height * (.08 + .20 * Roll(i, 704)));
         }).ToArray() : [];
@@ -92,6 +94,19 @@ internal sealed class Geomorphology
                 _nodes[id] = BuildNode(point.Unit, provinces, impacts);
             }
             _faces[Index(face, x, y)] = id;
+        }
+        const double nodeSearchMargin = .055;
+        for (int nodeIndex = 0; nodeIndex < _nodes.Length; nodeIndex++)
+        {
+            ushort coneMask = 0;
+            for (int coneIndex = 0; coneIndex < _cones.Length; coneIndex++)
+            {
+                var cone = _cones[coneIndex];
+                double searchRadius = cone.RadiusMetres / planet.Radius + nodeSearchMargin;
+                if ((_nodes[nodeIndex].Direction - cone.Center).LengthSquared < searchRadius * searchRadius)
+                    coneMask |= (ushort)(1 << coneIndex);
+            }
+            _nodes[nodeIndex].ConeMask = coneMask;
         }
     }
 
@@ -267,17 +282,20 @@ internal sealed class Geomorphology
         double meso = Mix(Mix(_nodes[a].Meso, _nodes[b].Meso, x), Mix(_nodes[c].Meso, _nodes[d].Meso, x), y);
         double micro = Mix(Mix(_nodes[a].Micro, _nodes[b].Micro, x), Mix(_nodes[c].Micro, _nodes[d].Micro, x), y);
         double fluvial = Mix(Mix(_nodes[a].Fluvial, _nodes[b].Fluvial, x), Mix(_nodes[c].Fluvial, _nodes[d].Fluvial, x), y);
-        return (delta + VolcanicRelief(up) + LocalRelief(up, sand, scarp, meso, micro, fluvial),
+        ushort coneMask = (ushort)(_nodes[a].ConeMask | _nodes[b].ConeMask | _nodes[c].ConeMask | _nodes[d].ConeMask);
+        return (delta + VolcanicRelief(up, coneMask) + LocalRelief(up, sand, scarp, meso, micro, fluvial),
             Mix(Mix(_nodes[a].Roughness, _nodes[b].Roughness, x), Mix(_nodes[c].Roughness, _nodes[d].Roughness, x), y));
     }
 
-    private double VolcanicRelief(Double3 up)
+    private double VolcanicRelief(Double3 up, ushort candidateMask = ushort.MaxValue)
     {
         // Landscape-scale cones can be narrower than a province node, so evaluate
         // them at the query direction rather than letting interpolation erase them.
         double height = 0;
-        foreach (var cone in _cones)
+        for (int coneIndex = 0; coneIndex < _cones.Length; coneIndex++)
         {
+            if ((candidateMask & (1 << coneIndex)) == 0) continue;
+            var cone = _cones[coneIndex];
             double angularRadius = cone.RadiusMetres / _planet.Radius;
             double distanceSquared = (up - cone.Center).LengthSquared;
             if (distanceSquared >= angularRadius * angularRadius) continue;
