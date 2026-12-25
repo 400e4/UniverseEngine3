@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Universe.Generation;
 using Universe.Rendering;
 using Universe.Simulation;
@@ -9,7 +9,7 @@ internal static partial class Verify
     {
         var rocks = Planet.Create(new(7, 0), 12345, 180, classOverride: PlanetClass.Airless);
         var legacyRocks = Planet.Create(new(7, 0), 12345, 180, classOverride: PlanetClass.Airless,
-            terrainVersion: Planet.PreviousGeneratorVersion);
+            terrainVersion: Planet.PreLandscapeTerrainVersion);
         var direction = Enumerable.Range(0, 8192).Select(i =>
         {
             double y = 2 * (i + .5) / 8192 - 1;

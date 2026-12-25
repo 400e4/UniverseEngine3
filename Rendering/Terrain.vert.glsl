@@ -1,4 +1,4 @@
-﻿#version 450
+#version 450
 //FRAME
 layout(set=1,binding=0,std140) uniform Tile { vec4 offset; } tile;
 layout(location=0) in vec3 position;
@@ -9,7 +9,7 @@ layout(location=4) in float vertexFacetTint;
 layout(location=5) in float vertexShoreDistance;
 layout(location=0) out vec3 relative;
 layout(location=1) out vec3 facet;
-layout(location=2) flat out vec4 material;
+layout(location=2) out vec4 material;
 layout(location=3) out float depth;
 layout(location=4) flat out float facetTint;
 layout(location=5) out float shoreDistance;

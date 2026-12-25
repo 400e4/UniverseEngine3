@@ -39,9 +39,11 @@ public readonly record struct PlanetProfile(bool Solid, bool Caves, double Relie
 
 public sealed class Planet
 {
-    public const int GeneratorVersion = 9;
+    public const int GeneratorVersion = 10;
+    public const int LandscapeTerrainVersion = 10;
     public const int RockTerrainVersion = 9;
-    public const int PreviousGeneratorVersion = 8;
+    public const int PreviousGeneratorVersion = 9;
+    public const int PreLandscapeTerrainVersion = 8;
     public const int PreRockTerrainVersion = 7;
     public const int InlandTerrainVersion = 6;
     public const int RegionalTerrainVersion = 5;
@@ -122,6 +124,10 @@ public sealed class Planet
     public double Radius { get; }
     public double Gravity { get; }
     public PlanetProfile Profile { get; }
+    public Double3 EnvironmentalLandingDirection { get; set; }
+    public bool EnvironmentalColorsEnabled { get; set; } = true;
+    public bool MonochromeTerrainEnabled { get; set; }
+    public bool EnvironmentalObjectsEnabled { get; set; } = true;
     public double Relief { get; }
     public double? LiquidRadius => Profile.SeaLevel is double level ? Radius + Relief * level : null;
     public Double3 Landing { get; }
@@ -140,7 +146,7 @@ public sealed class Planet
         if (!double.IsFinite(gravity) || gravity <= 0)
             throw new ArgumentOutOfRangeException(nameof(gravity));
 
-        if (terrainVersion is not (GeneratorVersion or PreviousGeneratorVersion or PreRockTerrainVersion or InlandTerrainVersion or
+        if (terrainVersion is not (GeneratorVersion or PreviousGeneratorVersion or PreLandscapeTerrainVersion or PreRockTerrainVersion or InlandTerrainVersion or
             RegionalTerrainVersion or LegacyTerrainVersion))
             throw new ArgumentOutOfRangeException(nameof(terrainVersion));
         TerrainVersion = terrainVersion;
@@ -175,6 +181,7 @@ public sealed class Planet
         }
         foreach (var island in _islands) ConsiderLanding(island.Direction);
         Landing = landing;
+        EnvironmentalLandingDirection = landing.Unit;
 
         void ConsiderLanding(Double3 up)
         {
@@ -203,6 +210,53 @@ public sealed class Planet
     }
 
     public GeomorphologySample? InspectGeomorphology(Double3 direction) => _geomorphology?.Inspect(direction.Unit);
+    internal Geomorphology.LandformPreview? LargestVolcano => _geomorphology?.LargestVolcano;
+    internal double VolcanicReliefAt(Double3 direction) => _geomorphology?.VolcanicReliefAt(direction) ?? 0;
+    internal EnvironmentalTerrain? EnvironmentalTerrainAt(Double3 direction) => _geomorphology?.EnvironmentAt(direction.Unit);
+
+    public Double3 FindLandingDirection(BiomeId biome)
+    {
+        if (!Profile.Solid) throw new InvalidOperationException("Biomes require a solid surface.");
+        double bestScore = double.NegativeInfinity;
+        Double3 best = Landing.Unit;
+        for (int i = 0; i < 4096; i++)
+        {
+            double y = 1 - 2 * (i + .5) / 4096;
+            double angle = i * 2.399963229728653 + Noise.Hash(0, 0, 0, Seed) * Math.Tau;
+            double radial = Math.Sqrt(1 - y * y);
+            var up = new Double3(radial * Math.Cos(angle), y, radial * Math.Sin(angle));
+            double clearance = Radius + Height(up) - (LiquidAt(up)?.Radius ?? Radius - Relief);
+            if (clearance < 1) continue;
+            var environment = PlanetEnvironment.Sample(this, up);
+            double biomeWeight = environment.Weight(biome);
+            if (biomeWeight < .10) continue;
+            double slope = SurfaceSlopeAt(up, 96);
+            if (slope > .8) continue;
+            double targetClearance = Math.Clamp(Relief * .16, 1.5, 55);
+            double safety = 1 - Math.Clamp(Math.Abs(clearance - targetClearance) / Math.Max(1, Relief), 0, 1);
+            double score = biomeWeight * 2 + safety * .12 + environment.BiologicalSuitability * .04 - slope * .22;
+            if (score <= bestScore) continue;
+            bestScore = score;
+            best = up;
+        }
+        if (bestScore < .10) throw new InvalidOperationException($"No safe surface site has meaningful {biome} suitability.");
+        return best;
+    }
+
+    public double SurfaceSlopeAt(Double3 direction, double stepMetres = 96)
+    {
+        if (!double.IsFinite(stepMetres) || stepMetres <= 0)
+            throw new ArgumentOutOfRangeException(nameof(stepMetres));
+        var up = direction.Unit;
+        var tangent = Double3.Cross(up, Math.Abs(up.Y) > .92 ? Double3.XAxis : Double3.YAxis).Unit;
+        var across = Double3.Cross(up, tangent).Unit;
+        double scale = stepMetres / Radius;
+        double alongSlope = (Height((up + tangent * scale).Unit) -
+            Height((up - tangent * scale).Unit)) / (2 * stepMetres);
+        double acrossSlope = (Height((up + across * scale).Unit) -
+            Height((up - across * scale).Unit)) / (2 * stepMetres);
+        return Math.Sqrt(alongSlope * alongSlope + acrossSlope * acrossSlope);
+    }
 
     public PlanetLiquid? LiquidAt(Double3 up) => LiquidRadius is double sea
         ? new(Class == PlanetClass.Lava ? SurfaceLiquid.Lava : SurfaceLiquid.Water, sea, LiquidLandform.Sea)
@@ -346,10 +400,50 @@ public sealed class Planet
 
         // Broad seeded regions remain coherent from orbit to the ground; finer variation and
         // elevation still separate adjacent facets without changing the underlying geometry.
+        var environment = PlanetEnvironment.Sample(this, up);
+        double temperature = environment.TemperatureKelvin;
+        double moisture = environment.Moisture;
         double region = Noise.Value(up * 3.5, Seed + 52);
         double detail = Noise.Value(up * 16, Seed + 51);
-        double tone = .48 + .34 * region + .23 * detail + altitude / Math.Max(1, Relief) * .38;
-        var color = Vector3.Lerp(Profile.Low, Profile.High, (float)Math.Clamp(tone, 0, 1));
+        double tone = .48 + .38 * region + .08 * detail + altitude / Math.Max(1, Relief) * .38;
+        if (!EnvironmentalColorsEnabled)
+        {
+            var legacyColor = Vector3.Lerp(Profile.Low, Profile.High, (float)Math.Clamp(tone, 0, 1));
+            var legacyStratum = StratumAt(up, depth);
+            var result = Vector3.Lerp(legacyColor, StratumColor(legacyStratum.Material),
+                (float)SmoothStep(.18, .72, depth - legacyStratum.TopDepth));
+            return MonochromeTerrainEnabled ? new Vector3(.52f) : result;
+        }
+        var low = Profile.Low;
+        var high = Profile.High;
+        // Regional moisture and temperature shift the existing planet palette, retaining
+        // its global identity while making broad environmental provinces visible.
+        var dry = new Vector3(.72f, .54f, .32f);
+        var wet = new Vector3(.20f, .39f, .17f);
+        float forest = (float)environment.Weight(BiomeId.Forest);
+        float dryland = (float)environment.Weight(BiomeId.Dryland);
+        var climate = Vector3.Lerp(Vector3.Lerp(dry, wet, (float)moisture), new(.10f,.31f,.12f), forest * .62f);
+        climate = Vector3.Lerp(climate, new(.83f,.57f,.30f), dryland * .58f);
+        climate = Vector3.Lerp(climate, new(.48f,.43f,.39f), (float)environment.Weight(BiomeId.Alpine) * .42f);
+        var biomePalette = Vector3.Zero;
+        foreach (var biome in BiomeCatalog.Primary)
+        {
+            var definition = BiomeCatalog.Get(biome);
+            biomePalette += definition.Palette * (float)environment.Weight(definition.Id);
+        }
+        climate = Vector3.Lerp(climate, biomePalette, .68f);
+        float climateWeight = Class is PlanetClass.Terran or PlanetClass.Ocean ? .62f : .24f;
+        low = Vector3.Lerp(low, climate, climateWeight);
+        high = Vector3.Lerp(high, climate * 1.28f, climateWeight);
+        var color = Vector3.Lerp(low, high, (float)Math.Clamp(tone, 0, 1));
+        color = Vector3.Lerp(color, new(.45f,.41f,.35f),
+            (float)(environment.SurfaceMaterialWeights.X * .14 * (1 - moisture)));
+        color = Vector3.Lerp(color, new(.31f,.43f,.22f),
+            (float)(environment.SurfaceMaterialWeights.Y * .08 * environment.SoilFertility));
+        color = Vector3.Lerp(color, new(.78f,.84f,.90f),
+            (float)(environment.SurfaceMaterialWeights.Z * environment.IceCoveragePotential * .12));
+        double snow = Math.Clamp((273 - temperature) / 65, 0, .78) * Math.Clamp(.75 + altitude / Math.Max(1, Relief) * .25, .25, 1);
+        color = Vector3.Lerp(color, new(.78f, .84f, .88f), (float)snow);
         if (TerrainVersion >= RockTerrainVersion && depth < 1)
         {
             float rock = (float)(SmoothStep(.08, .55, RockHeight(up, altitude)) * (1 - SmoothStep(.1, 1, depth)));
@@ -358,7 +452,8 @@ public sealed class Planet
         var stratum = StratumAt(up, depth);
         var layerColor = StratumColor(stratum.Material);
         double blend = SmoothStep(.18, .72, depth - stratum.TopDepth);
-        return Vector3.Lerp(color, layerColor, (float)blend);
+        var resultColor = Vector3.Lerp(color, layerColor, (float)blend);
+        return MonochromeTerrainEnabled ? new Vector3(.52f) : resultColor;
     }
 
     public GeologicalMaterialType InferGeologicalMaterial(Double3 direction, double depth)
